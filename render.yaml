@@ -1,20 +1,29 @@
-# Render blueprint for Hamilton Study AI.
+# Render blueprint for Hamilton Study AI (Telegram bot).
 #
-# The bot runs `bot.infinity_polling()` forever and never exits, so the
-# correct Render service type is a Background Worker (it needs no port and
-# must stay awake). Attach this repo as a Blueprint, or copy these values
-# into the service you already created in the Render dashboard.
+# Deploy it this way so the start command can never be mistyped again:
+#   Render Dashboard -> New + -> Blueprint -> pick this repo -> Apply.
 #
-# If you keep the existing *Web Service* instead, it will also boot now:
-# bot.py opens the $PORT health endpoint Render scans for. Note that free
-# web services spin down after ~15 minutes without inbound HTTP traffic,
-# which would pause the bot, so a worker/paid instance is recommended.
+# When a service is created from this file, Render reads these values and the
+# dashboard's Start Command field is managed by the blueprint (read-only), so
+# it always runs exactly `python bot.py`. The binary is lowercase `python`;
+# `Python` (capital P) fails on Render's Linux image with exit status 127:
+#   bash: line 1: Python: command not found
+#
+# Service type:
+#   * type: web + plan: free  -> deployable on the free tier right now.
+#     bot.py opens the $PORT health endpoint that Render's port scan looks
+#     for, so the service goes live instead of "No open ports detected".
+#     Caveat: free instances spin down after ~15 minutes with no inbound
+#     HTTP, which pauses Telegram polling until the next request hits the
+#     URL. For an always-on bot change this service to:
+#         type: worker
+#         plan: starter        # workers have no free plan and need no port
 
 services:
-  - type: worker
+  - type: web
     name: hamilton-study-ai
     runtime: python
-    plan: starter
+    plan: free
     branch: main
     buildCommand: pip install -r requirements.txt
     startCommand: python bot.py
