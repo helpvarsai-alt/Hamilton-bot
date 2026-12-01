@@ -4,12 +4,7 @@ from PIL import Image
 # ==========================================
 # YOUR KEYS
 # ==========================================
-GROQ_KEYS = [
-    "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",
-    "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",
-    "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",
-    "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"
-]
+from config import GROQ_KEYS  # keys come from the environment
 
 groq_idx = 0
 

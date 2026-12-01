@@ -130,6 +130,12 @@ PRICE_UNIVERSAL = config.PRICE_UNIVERSAL
 PRICING_NOTE = config.PRICING_NOTE
 WHATSAPP_CONTACT = config.WHATSAPP_CONTACT
 
+if not TELEGRAM_TOKEN:
+    raise SystemExit("TELEGRAM_TOKEN is not set - add it to .env next to bot.py (local) or Render -> Environment (Render).")
+
+if not TELEGRAM_TOKEN:
+    raise SystemExit("TELEGRAM_TOKEN is not set - add it to .env next to bot.py (local) or Render -> Environment (Render).")
+
 bot = telebot.TeleBot(TELEGRAM_TOKEN)
 
 
@@ -16158,12 +16164,7 @@ while True:
 
 import telebot, urllib.request, json, os, subprocess
 
-GROQ_KEYS = [
-    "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",
-    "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",
-    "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",
-    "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"
-]
+GROQ_KEYS = config.GROQ_KEYS  # keys come from the environment
 MODEL = "openai/gpt-oss-120b"
 groq_idx = 0
 

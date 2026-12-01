@@ -3,7 +3,64 @@
 # Single source of truth.
 # ==========================================================
 
-TELEGRAM_TOKEN = "8014117557:AAHWS65NsCbzu205NUFnKt2VbqQ-K36lLVs"
+import os
+
+# ----------------------------------------------------------
+# SECRETS — read from the environment, never hardcoded.
+#   Local  : put them in a .env file next to this file (see
+#            .env.example). .env is gitignored.
+#   Render : Dashboard -> your service -> Environment
+#            TELEGRAM_TOKEN, GROQ_API_KEY_1..N, GEMINI_API_KEY_1..N
+# ----------------------------------------------------------
+
+def _load_dotenv(path=".env"):
+    """Minimal .env loader: KEY=VALUE per line. Real env vars win."""
+    _base = os.path.dirname(os.path.abspath(__file__))
+    for _candidate in (os.path.join(_base, path), path):
+        try:
+            with open(_candidate, encoding="utf-8") as _fh:
+                for _raw in _fh:
+                    _line = _raw.strip()
+                    if not _line or _line.startswith("#") or "=" not in _line:
+                        continue
+                    _k, _v = _line.split("=", 1)
+                    _k = _k.strip()
+                    _v = _v.strip().strip('"').strip("'")
+                    if _k and _k not in os.environ:
+                        os.environ[_k] = _v
+            break
+        except (FileNotFoundError, IsADirectoryError, PermissionError):
+            continue
+
+
+_load_dotenv()
+
+
+def _env_secret(name):
+    return (os.environ.get(name) or "").strip()
+
+
+def _env_key_ring(name, max_keys=8):
+    """PREFIX and PREFIX_1..PREFIX_max_keys, empties dropped, order kept."""
+    _keys = []
+    _single = _env_secret(name)
+    if _single:
+        _keys.append(_single)
+    for _i in range(1, max_keys + 1):
+        _v = _env_secret("%s_%d" % (name, _i))
+        if _v:
+            _keys.append(_v)
+    return _keys
+
+
+TELEGRAM_TOKEN = _env_secret("TELEGRAM_TOKEN")
+GROQ_KEYS = _env_key_ring("GROQ_API_KEY")
+GEMINI_KEYS = _env_key_ring("GEMINI_API_KEY")
+
+if not TELEGRAM_TOKEN:
+    print("⚠️ TELEGRAM_TOKEN is not set — add it to .env (local) or Render → Environment.")
+if not GROQ_KEYS:
+    print("⚠️ GROQ_API_KEY_1..N are not set — AI features will be unavailable.")
 
 ADMIN_CHAT_ID = 8857708587
 ADMIN_UNBLOCK_CODE = "HK-MASTER-2026-X9"

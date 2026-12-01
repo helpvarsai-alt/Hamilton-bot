@@ -1,9 +1,10 @@
 # Test tg-rich-converter with your bot
 import telebot
+from config import TELEGRAM_TOKEN  # token comes from the environment
 from tg_rich_converter import to_rich
 
 # Your bot token + chat_id
-TOKEN = "8014117557:AAHWS65NsCbzu205NUFnKt2VbqQ-K36lLVs"
+TOKEN = TELEGRAM_TOKEN
 CHAT_ID = 8857708587
 
 bot = telebot.TeleBot(TOKEN)

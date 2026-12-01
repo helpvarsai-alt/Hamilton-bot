@@ -10,24 +10,13 @@ import threading
 from datetime import datetime
 from cachetools import TTLCache
 
-from config import EXAM_NAMES, EXAM_MD
+from config import EXAM_NAMES, EXAM_MD, GROQ_KEYS, GEMINI_KEYS
 
 # ----------------------------------------------------------
 # PROVIDERS + KEYS (rotate automatically)
 # ----------------------------------------------------------
-GROQ_KEYS = [
-    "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",
-    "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",
-    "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",
-    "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",
-]
+# AI keys come from the environment via config.py (GROQ_API_KEY_1..8).
 
-GEMINI_KEYS = [
-    "AQ.Ab8RN6IO2xFJBAU6MWUxOUSKaxE-KdEBKydRbvZ9cA9hYnshyQ",
-    "AQ.Ab8RN6J5BqpiAdjvhHnIPh92SUn98cBEj_HL_JfN05UxeYo5Hw",
-    "AQ.Ab8RN6KrCCw2C1pUFBbiAfXQWMHvqgCY1TLhiEjiZAAtNvsZ3g",
-    "AQ.Ab8RN6Kj-0kK8gKln82-dSCp0q6CJ6sZgTmlHfG-x_uWIV8_lg",
-]
 
 PREFER_GROQ_ONLY = True  # if True, don't fall back to Gemini
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"

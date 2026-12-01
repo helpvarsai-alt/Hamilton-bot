@@ -1,6 +1,7 @@
 import telebot
+from config import TELEGRAM_TOKEN  # token comes from the environment
 
-bot = telebot.TeleBot("8014117557:AAHWS65NsCbzu205NUFnKt2VbqQ-K36lLVs")
+bot = telebot.TeleBot(TELEGRAM_TOKEN)
 CHAT_ID = 8857708587
 
 html = "<b>Math Test</b><br><br>Fraction: $$\\frac{x^2+1}{y^2-1}$$<br><br>Inline: $\\theta + \\pi$"

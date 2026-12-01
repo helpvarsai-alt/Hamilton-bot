@@ -1,5 +1,6 @@
 import telebot
-bot = telebot.TeleBot("8014117557:AAHWS65NsCbzu205NUFnKt2VbqQ-K36lLVs")
+from config import TELEGRAM_TOKEN  # token comes from the environment
+bot = telebot.TeleBot(TELEGRAM_TOKEN)
 CHAT_ID = 8857708587
 
 md = (

@@ -1,8 +1,9 @@
 import sys, telebot
+from config import TELEGRAM_TOKEN  # token comes from the environment
 sys.path.insert(0, "/data/data/com.termux/files/home/hamilton")
 import ai_client
 
-bot = telebot.TeleBot("8014117557:AAHWS65NsCbzu205NUFnKt2VbqQ-K36lLVs")
+bot = telebot.TeleBot(TELEGRAM_TOKEN)
 CHAT_ID = 8857708587
 
 md = (

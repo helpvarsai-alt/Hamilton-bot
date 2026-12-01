@@ -1,6 +1,7 @@
 import telebot
+from config import TELEGRAM_TOKEN  # token comes from the environment
 
-bot = telebot.TeleBot("8014117557:AAHWS65NsCbzu205NUFnKt2VbqQ-K36lLVs")
+bot = telebot.TeleBot(TELEGRAM_TOKEN)
 CHAT_ID = 8857708587
 
 md = "**Math Test 2**\n\nFraction: $$\\frac{x^2+1}{y^2-1}$$\n\nInline: $\\theta + \\pi$ and $\\sqrt{x^2+y^2}$\n\nDeterminant: $$\\begin{vmatrix} a & b \\\\ c & d \\end{vmatrix}$$"
