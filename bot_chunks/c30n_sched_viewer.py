@@ -242,7 +242,7 @@ def _sv_cb_resched(call):
 @bot.message_handler(func=lambda m: hasattr(bot, "_sv_resched_ctx") and m.chat.id in getattr(bot, "_sv_resched_ctx", {}), content_types=['text'])
 def _sv_catch_resched(message):
     uid = message.chat.id
-    ctx = bot._sv_resched_ctx.pop(uid, None)
+    ctx = getattr(bot, "_sv_resched_ctx", {}).pop(uid, None)
     if not ctx:
         return
     txt = (message.text or "").strip()

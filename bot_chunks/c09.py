@@ -1539,7 +1539,6 @@ def free_text_handler(message):
             # Validate the key immediately
             current_keys = load_keys()
             if text.strip() not in current_keys:
-                from c01zt_trial import trigger_trial
                 if text.strip().startswith("TRIAL-"):
                     trigger_trial(uid)
                 else:

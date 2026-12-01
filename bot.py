@@ -6339,7 +6339,7 @@ def _notes_generate_legacy(uid, subject, chapter):
 
 
 def _notes_next_batch_legacy(uid):
-    p = load_profile(uid)
+    p = load_profile(uid) or {}
     state = p.get("_notes_state")
     if not state:
         safe_send(uid, "No notes session.")
@@ -6427,7 +6427,7 @@ def _notes_next_batch_legacy(uid):
 @bot.message_handler(commands=['continue'])
 def cmd_continue(message):
     uid = message.chat.id
-    p = load_profile(uid)
+    p = load_profile(uid) or {}
     state = p.get("_notes_state")
     if not state:
         safe_send(uid, "No notes in progress. Type /notes to start.")
@@ -7688,7 +7688,6 @@ def free_text_handler(message):
             # Validate the key immediately
             current_keys = load_keys()
             if text.strip() not in current_keys:
-                from c01zt_trial import trigger_trial
                 if text.strip().startswith("TRIAL-"):
                     trigger_trial(uid)
                 else:
@@ -8374,7 +8373,7 @@ NOTES_MAX_PAGES_PER_REQUEST = 10
 @bot.message_handler(commands=['continue_old_disabled'])
 def cmd_continue_old_disabled(message):
     uid = message.chat.id
-    p = load_profile(uid)
+    p = load_profile(uid) or {}
     state = p.get("_notes_state")
     if not state:
         # Maybe a plain continue with nothing pending
@@ -9351,7 +9350,7 @@ NOTES_BATCH_SIZE = 10      # API calls per batch before /continue
 @bot.message_handler(commands=['continue_disabled_' + 'c16'])
 def cmd_continue(message):
     uid = message.chat.id
-    p = load_profile(uid)
+    p = load_profile(uid) or {}
     state = p.get("_notes_state")
     if not state:
         safe_send(uid, "No notes in progress. Type /notes to start.")
@@ -10659,7 +10658,7 @@ NOTES_BATCH = 10
 
 
 def _send_next_notes_part(uid):
-    p = load_profile(uid)
+    p = load_profile(uid) or {}
     state = p.get("_notes_state")
     if not state:
         return
@@ -10741,7 +10740,7 @@ _send_next_notes_batch = _send_next_notes_part
 @bot.message_handler(commands=['continue_disabled_' + 'c23'])
 def cmd_continue(message):
     uid = message.chat.id
-    p = load_profile(uid)
+    p = load_profile(uid) or {}
     state = p.get("_notes_state")
     if not state:
         safe_send(uid, "No notes in progress. Type /notes to start.")
@@ -15678,7 +15677,7 @@ def _sv_cb_resched(call):
 @bot.message_handler(func=lambda m: hasattr(bot, "_sv_resched_ctx") and m.chat.id in getattr(bot, "_sv_resched_ctx", {}), content_types=['text'])
 def _sv_catch_resched(message):
     uid = message.chat.id
-    ctx = bot._sv_resched_ctx.pop(uid, None)
+    ctx = getattr(bot, "_sv_resched_ctx", {}).pop(uid, None)
     if not ctx:
         return
     txt = (message.text or "").strip()
@@ -16097,6 +16096,48 @@ def safe_edit(chat_id, message_id, text, parse_mode=None, reply_markup=None):
 
 
 print("bot.py Chunk 31 loaded: developer credit footer ready.")
+
+
+# ==========================================================
+# CALLBACK SAFETY NET
+# Telegram keeps delivering taps from keyboards that an older
+# build sent, and several handlers parse call.data with a bare
+# split(":")[1]. One stale payload used to kill the handler and
+# answer nothing. Wrap every registered callback so a malformed
+# payload gets a friendly reply (and a log line) instead.
+# ==========================================================
+def _install_callback_safety_net():
+    _wrapped = 0
+    for _h in getattr(bot, "callback_query_handlers", []):
+        _fn = _h.get("function")
+        if _fn is None or getattr(_fn, "_hamilton_guarded", False):
+            continue
+
+        def _make(_f):
+            def _guarded_callback(call, *a, **k):
+                try:
+                    return _f(call, *a, **k)
+                except Exception as _e:
+                    print(f"⚠️ callback {getattr(_f, '__name__', '?')} failed on "
+                          f"data={getattr(call, 'data', None)!r}: {type(_e).__name__}: {_e}")
+                    try:
+                        bot.answer_callback_query(
+                            getattr(call, "id", None),
+                            "⚠️ This button is out of date. Send /start to refresh the menu.")
+                    except Exception:
+                        pass
+                    return None
+            _guarded_callback._hamilton_guarded = True
+            _guarded_callback.__name__ = getattr(_f, "__name__", "callback")
+            return _guarded_callback
+
+        _h["function"] = _make(_fn)
+        _wrapped += 1
+    if _wrapped:
+        print(f"🛡️ callback safety net installed on {_wrapped} handlers")
+
+
+_install_callback_safety_net()
 
 
 # ==========================================================
