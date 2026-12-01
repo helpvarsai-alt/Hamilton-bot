@@ -133,9 +133,6 @@ WHATSAPP_CONTACT = config.WHATSAPP_CONTACT
 if not TELEGRAM_TOKEN:
     raise SystemExit("TELEGRAM_TOKEN is not set - add it to .env next to bot.py (local) or Render -> Environment (Render).")
 
-if not TELEGRAM_TOKEN:
-    raise SystemExit("TELEGRAM_TOKEN is not set - add it to .env next to bot.py (local) or Render -> Environment (Render).")
-
 bot = telebot.TeleBot(TELEGRAM_TOKEN)
 
 
