@@ -1,0 +1,21 @@
+# Render blueprint for Hamilton Study AI.
+#
+# The bot runs `bot.infinity_polling()` forever and never exits, so the
+# correct Render service type is a Background Worker (it needs no port and
+# must stay awake). Attach this repo as a Blueprint, or copy these values
+# into the service you already created in the Render dashboard.
+#
+# If you keep the existing *Web Service* instead, it will also boot now:
+# bot.py opens the $PORT health endpoint Render scans for. Note that free
+# web services spin down after ~15 minutes without inbound HTTP traffic,
+# which would pause the bot, so a worker/paid instance is recommended.
+
+services:
+  - type: worker
+    name: hamilton-study-ai
+    runtime: python
+    plan: starter
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    autoDeploy: true

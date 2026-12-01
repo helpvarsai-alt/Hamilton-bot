@@ -150,23 +150,279 @@ WAITING_DOUBT = {}
 
 
 # ==========================================================
+# RESTORED HELPERS (were called but never defined -> NameError)
+# ==========================================================
+CONCEPT_TIMERS = {}
+
+def _preload_test(uid, count=1):
+    # SYNCHRONOUS GENERATION - Guarantees a question is ready
+    try:
+        p = load_profile(uid)
+        sess = exam_engine.get_session(uid)
+        if not sess: return
+        
+        exam = sess.get("exam")
+        mode = sess.get("mode", "practice")
+        level = p.get("_practice_level", "medium")
+        custom = p.get("_practice_custom_chapters")
+        
+        subj_single = sess.get("subject")
+        subjects_list = sess.get("subjects", ["Physics"])
+        
+        queue = PRELOAD_QUEUE.setdefault(uid, [])
+        attempts = 0
+        
+        while len(queue) < count and attempts < 5:
+            attempts += 1
+            import random
+            if subj_single:
+                subj = subj_single
+            elif subjects_list:
+                subj = random.choice(subjects_list)
+            else:
+                subj = "Physics"
+                
+            allowed = custom.get(subj) if custom else None
+            pick = exam_engine.pick_next_subtopic(p, subj, exam, allowed_chapters=allowed)
+            
+            # Fallback to first chapter if picker fails
+            if not pick:
+                try:
+                    import json
+                    fn = f"data/jee_adv_{subj.lower()}.json"
+                    with open(fn) as f: d = json.load(f)
+                    ch = list(d.keys())[0]
+                    sub = list(d[ch].keys())[0]
+                    pick = (subj, ch, sub)
+                except:
+                    continue
+                
+            _, ch, sub = pick
+            q_type = "mcq"
+            if exam in ("JEE_MAIN", "JEE_ADV") and random.random() < 0.25:
+                q_type = "numerical"
+                
+            print(f"[preload] Generating {mode} {exam} {subj} {ch}...")
+            
+            # Call the engine directly
+            q = exam_engine.generate_custom_question(exam, subj, ch, sub, mode=mode, difficulty=level)
+            
+            if q:
+                q["_meta"] = {"subject": subj, "chapter": ch, "subtopic": sub}
+                queue.append(q)
+                print(f"[preload] Success! Queue size: {len(queue)}")
+            else:
+                print(f"[preload] AI returned None.")
+                import time
+                time.sleep(1)
+                
+    except Exception as e:
+        print(f"[preload-err] {e}")
+        import traceback
+        traceback.print_exc()
+
+def _preload_practice(uid, count=2):
+    def _job():
+        try:
+            p = load_profile(uid)
+            exam = p.get("_practice_exam")
+            level = p.get("_practice_level", "medium")
+            if not exam:
+                return
+            custom = p.get("_practice_custom_chapters")
+            queue = PRELOAD_QUEUE.setdefault(uid, [])
+            attempts = 0
+            while len(queue) < count and attempts < 6:
+                attempts += 1
+                subj = _pick_subject_for_practice(p)
+                if not subj:
+                    return
+                allowed = None
+                if custom and custom.get(subj):
+                    allowed = custom[subj]
+                pick = exam_engine.pick_next_subtopic(p, subj, exam,
+                                                     allowed_chapters=allowed)
+                if not pick:
+                    return
+                _, ch, sub = pick
+                q_type = "mcq"
+                if exam in ("JEE_MAIN", "JEE_ADV") and random.random() < 0.25:
+                    q_type = "numerical"
+                q = exam_engine.generate_question(exam, subj, ch, sub,
+                                                   q_type=q_type, difficulty=level)
+                if q:
+                    q["_meta"] = {"subject": subj, "chapter": ch, "subtopic": sub}
+                    queue.append(q)
+                else:
+                    time.sleep(1)
+        except Exception:
+            pass
+    threading.Thread(target=_job, daemon=True).start()
+
+def _section_tag_for(exam, q_type, n_done, n_total):
+    if exam == "JEE_MAIN":
+        # Section A = MCQ (1-20), Section B = Numerical (21-25) per subject
+        # Simplified: first 20 are MCQ → Sec A; rest → Sec B
+        if q_type == "numerical":
+            return "Section B"
+        return "Section A"
+    elif exam == "JEE_ADV":
+        # Random section per real IIT pattern
+        return random.choice(["Section 1", "Section 2", "Section 3", "Section 4"])
+    else:
+        return "Section A"
+
+def _pick_subject_for_practice(profile):
+    custom = profile.get("_practice_custom_chapters")
+    if custom:
+        for s, chs in custom.items():
+            if chs and s in health.available_subjects():
+                return s
+    selected = profile.get("selected_chapters", {})
+    for s, chs in selected.items():
+        if chs and s in health.available_subjects():
+            return s
+    subjects = health.available_subjects()
+    return subjects[0] if subjects else None
+
+def _mode_ask_next_mark(uid):
+    p = load_profile(uid)
+    queue = p.get("_marks_queue", [])
+    if not queue:
+        _mode_finish(uid)
+        return
+    exam = queue.pop(0)
+    p["_marks_queue"] = queue
+    save_profile(uid, p)
+    max_m = MAX_MARKS.get(exam, 100)
+    msg = bot.send_message(uid,
+        f"🎯 *Expected marks for {EXAM_NAMES[exam]}?*\n\n"
+        f"Max: *{max_m}*\nType your expected marks.",
+        parse_mode="Markdown")
+    bot.register_next_step_handler(msg, _mode_capture_marks, exam, max_m)
+
+def _mode_capture_marks(message, exam, max_m):
+    uid = message.chat.id
+    p = load_profile(uid)
+    try:
+        val = int((message.text or "").strip())
+        if val < 0 or val > max_m:
+            raise ValueError
+    except ValueError:
+        bot.reply_to(message, f"❌ Send 0–{max_m}.")
+        p["_marks_queue"].insert(0, exam)
+        save_profile(uid, p)
+        _mode_ask_next_mark(uid)
+        return
+    p.setdefault("target_marks", {})
+    p["target_marks"][exam] = val
+    save_profile(uid, p)
+    _mode_ask_next_mark(uid)
+
+def _mode_finish(uid):
+    p = load_profile(uid)
+    names = ", ".join(EXAM_NAMES[e] for e in p["exams"])
+    lines = [
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+        "   ✅ *SETUP COMPLETE*",
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+        "",
+        f"👤 {p['name']}",
+        f"🏫 {p['institute']}",
+        f"🎓 {p['level']}",
+        f"🆔 {p.get('hku_id', '—')}",
+        "",
+        f"📚 Exams: {names}",
+    ]
+    if p.get("priority") and len(p["exams"]) > 1:
+        lines.append(f"🎯 Priority: {EXAM_NAMES[p['priority']]} ({p['priority_pct']}%)")
+    lines.append(f"📅 Target year: {p['target_year']}")
+    targets = p.get("target_marks", {})
+    if targets:
+        lines.append("")
+        lines.append("🎯 Expected marks:")
+        for e in p["exams"]:
+            if e in targets:
+                max_m = MAX_MARKS.get(e, 100)
+                lines.append(f"   {EXAM_NAMES[e]}: {targets[e]} / {max_m}")
+    lines += [
+        "",
+        "Next steps:",
+        "👉 /select — pick chapters",
+        "👉 /exam — start practice",
+        "👉 /health — see progress",
+    ]
+    bot.send_message(uid, "\n".join(lines),
+                     reply_markup=telebot.types.ReplyKeyboardRemove(),
+                     parse_mode="Markdown")
+
+
+
+
+# ==========================================================
 # PROFILE I/O
 # ==========================================================
-def load_profile(uid):
-    path = os.path.join(PROFILE_DIR, f"{uid}.json")
-    if not os.path.exists(path):
-        return None
+# ==========================================================
+# FAST JSON I/O (cached text + atomic writes)
+# ==========================================================
+_JSON_TEXT_CACHE = {}
+
+
+def _read_json_cached(path, default=None):
+    """Read+parse JSON, reusing the raw text when the file is unchanged."""
     try:
-        with open(path) as f:
-            return json.load(f)
+        st = os.stat(path)
+        key = (st.st_mtime_ns, st.st_size)
+        hit = _JSON_TEXT_CACHE.get(path)
+        if hit is None or hit[0] != key:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            hit = (key, text)
+            _JSON_TEXT_CACHE[path] = hit
+        return json.loads(hit[1])
     except Exception:
-        return None
+        return default
+
+
+def _write_json_atomic(path, data):
+    """Write JSON via temp file + rename; skip the write if bytes are identical."""
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    try:
+        st = os.stat(path)
+        hit = _JSON_TEXT_CACHE.get(path)
+        if hit is not None and hit[0] == (st.st_mtime_ns, st.st_size) and hit[1] == text:
+            return False
+    except Exception:
+        pass
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        raise
+    try:
+        st = os.stat(path)
+        _JSON_TEXT_CACHE[path] = ((st.st_mtime_ns, st.st_size), text)
+    except Exception:
+        _JSON_TEXT_CACHE.pop(path, None)
+    return True
+
+
+def load_profile(uid):
+    return _read_json_cached(os.path.join(PROFILE_DIR, f"{uid}.json"), None)
+
+
 
 
 def save_profile(uid, profile):
-    path = os.path.join(PROFILE_DIR, f"{uid}.json")
-    with open(path, "w") as f:
-        json.dump(profile, f, indent=2, ensure_ascii=False)
+    _write_json_atomic(os.path.join(PROFILE_DIR, f"{uid}.json"), profile)
+
+
 
 
 def new_profile():
@@ -213,18 +469,16 @@ def get_or_create_profile(uid):
 # USER IDs (HKU-XXXXXX)
 # ==========================================================
 def _load_user_ids():
-    if not os.path.exists(USER_ID_FILE):
-        return {"counter": 0, "mapping": {}}
-    try:
-        with open(USER_ID_FILE) as f:
-            return json.load(f)
-    except Exception:
-        return {"counter": 0, "mapping": {}}
+    data = _read_json_cached(USER_ID_FILE, None)
+    return data if data is not None else {"counter": 0, "mapping": {}}
+
+
 
 
 def _save_user_ids(data):
-    with open(USER_ID_FILE, "w") as f:
-        json.dump(data, f, indent=2)
+    _write_json_atomic(USER_ID_FILE, data)
+
+
 
 
 def allocate_user_id(uid):
@@ -559,17 +813,6 @@ def _pricing_message():
         "WhatsApp: <a href='https://wa.me/918074231426'>+91 80742 31426</a>"
     )
 
-def _no_key_message(short=False, uid=None):
-    if short:
-        return (
-            "🔒 Hamilton needs an activation key.\n\n"
-            "Send your key to begin, or contact <a href='https://wa.me/918074231426'>Admin</a>."
-        )
-    return (
-        "🔒 <b>Hamilton needs an activation key to begin.</b>\n\n"
-        + _pricing_message()
-        + "\n\nOnce you receive your key, send it here to unlock Hamilton."
-    )
 
 def _hamilton_story():
     return (
@@ -745,7 +988,16 @@ import time
 import threading
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-globals()['bot']._exam_state = getattr(bot, "_exam_state", {})
+from collections import defaultdict as _ex_defaultdict
+
+def _ex_fresh_state():
+    """Default exam-session state so a stale exam button can't crash a handler."""
+    return {"mode": "practice", "exam": None, "subjects": set(),
+            "selected_chapters": {}, "chap_idx": 0, "chap_page": 0,
+            "current_subject": None}
+
+globals()['bot']._exam_state = _ex_defaultdict(_ex_fresh_state,
+                                               getattr(bot, "_exam_state", {}) or {})
 
 # DISABLED_OVERRIDE: # DISABLED_OVERRIDE: # DISABLED_OLD
 def cmd_exam_final(message):
@@ -906,6 +1158,8 @@ def cb_ex_capture_count(message):
     _ex_ask_chapters(uid, subs[0], None)
 
 def _ex_ask_chapters(uid, subject, msg_id):
+    if not subject:
+        return
     exam = globals()['bot']._exam_state[uid]["exam"]
     mode = globals()['bot']._exam_state[uid].get("mode", "practice")
     
@@ -1055,6 +1309,9 @@ def cb_ex_lvl(call):
 
 def _ex_start_practice(uid):
     state = globals()['bot']._exam_state[uid]
+    if not state.get("subjects"):
+        safe_send(uid, "❌ No subject selected. Open /exam to start again.")
+        return
     exam = state["exam"]
     subs = list(state["subjects"])
     mode = state.get("mode", "practice")
@@ -1336,13 +1593,14 @@ os.makedirs(ROUTINE_DIR, exist_ok=True)
 
 def _rp(uid): return f"{ROUTINE_DIR}/{uid}.json"
 def _load(uid):
-    p = _rp(uid)
-    if not os.path.exists(p): return None
-    try: return json.load(open(p))
-    except: return None
+    return _read_json_cached(_rp(uid), None)
+
+
 def _save(uid, d):
-    try: json.dump(d, open(_rp(uid), "w"), indent=2)
+    try: _write_json_atomic(_rp(uid), d)
     except: pass
+
+
 def _today(): return _safe_dt.date.today().isoformat()
 def _hm(): return _safe_dt.datetime.now().strftime("%H:%M")
 def _to_min(s):
@@ -2336,10 +2594,8 @@ def cmd_start(message):
 # OLD_MODE_DISABLED: 
 # OLD_MODE_DISABLED: 
 # OLD_MODE_DISABLED: 
-# OLD_MODE_DISABLED: 
-@bot.message_handler(commands=['status'])
-def cmd_status(message):
-    pass
+# OLD_MODE_DISABLED stub removed: it registered /status before the real
+# handler (cmd_status_dashboard), so /status sent nothing to users.
 
 @bot.message_handler(commands=['clear_data'])
 def cmd_clear_data(message):
@@ -4401,53 +4657,7 @@ def admin_pend_view(call):
     try: bot.edit_message_text(txt, chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="HTML", reply_markup=kb)
     except: pass
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith("admin_pend_approve:"))
-def admin_pend_approve(call):
-    oid = call.data.split(":")[1]
-    import json, os
-    PENDING_FILE = "data/pending_payments.json"
-    try:
-        pending = json.load(open(PENDING_FILE))
-    except:
-        return
-        
-    if oid not in pending: return
-    p = pending[oid]
-    
-    try:
-        fake_call = type('obj', (object,), {
-            'id': call.id, 
-            'message': call.message, 
-            'data': f'admin_approve:{p["uid"]}:{oid}', 
-            'from_user': call.from_user
-        })
-        admin_verify(fake_call, p['order_data'])
-    except Exception as e:
-        print(f"Admin Approve Error: {e}")
-        
-    del pending[oid]
-    json.dump(pending, open(PENDING_FILE, "w"), indent=2)
-    bot.edit_message_text("✅ Order Approved and Receipt Sent!", chat_id=call.message.chat.id, message_id=call.message.message_id)
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith("admin_pend_reject:"))
-def admin_pend_reject(call):
-    oid = call.data.split(":")[1]
-    import json, os
-    PENDING_FILE = "data/pending_payments.json"
-    try:
-        pending = json.load(open(PENDING_FILE))
-    except:
-        return
-        
-    if oid not in pending: return
-    p = pending[oid]
-    
-    try: bot.send_message(p['uid'], "❌ Your payment was rejected. Please contact Admin.")
-    except: pass
-    
-    del pending[oid]
-    json.dump(pending, open(PENDING_FILE, "w"), indent=2)
-    bot.edit_message_text("❌ Rejected.", chat_id=call.message.chat.id, message_id=call.message.message_id)
 
 
 
@@ -4814,10 +5024,6 @@ def start_practice(uid):
     state["active"] = True
     state["flow"] = False
     state["mode"] = "practice"
-    try:
-        _b().delete_message(uid, call.message.message_id)
-    except:
-        pass
     send_question(uid)
 
 @bot.message_handler(commands=['exam'])
@@ -5125,167 +5331,11 @@ def _health_delta_text(before, after):
 # ==========================================================
 # PRACTICE POLL HANDLER
 # ==========================================================
-def _handle_practice_poll(uid, sess, poll_answer):
-    q = sess.get("current_q")
-    if not q:
-        return
-    timer_manager.stop_question_timer(bot, uid)
-    selected = poll_answer.option_ids[0] if poll_answer.option_ids else -1
-    options = q.get("options", [])
-    time_taken = time.time() - sess.get("current_started", time.time())
-    sess["total_time"] = sess.get("total_time", 0) + time_taken
-    sess["questions_done"] = sess.get("questions_done", 0) + 1
-
-    meta = sess.get("current_meta", {})
-    subj = meta.get("subject", "")
-    chapter = meta.get("chapter", "")
-    subtopic = meta.get("subtopic", "")
-    difficulty = q.get("difficulty", "medium")
-
-    # ============ SKIP ============
-    if selected == len(options):
-        sess["skipped"] = sess.get("skipped", 0) + 1
-        try:
-            before, after = _record_and_delta(uid, subj, chapter, subtopic, "",
-                                               False, time_taken,
-                                               int(q.get("ideal_time_sec", 60)),
-                                               difficulty)
-            delta_str = _health_delta_text(before, after)
-        except Exception:
-            delta_str = ""
-        msg = (
-            f"🚪 *Skipped*\n\n"
-            f"⏱️ Time: {int(time_taken)}s (ideal {q.get('ideal_time_sec', 60)}s)\n\n"
-            f"📖 *Solution:*\n{convert_latex_envs(q.get('explanation', '(none)'))}\n\n"
-            f"⚠️ *Traps:*\n" + "\n".join(f"• {t}" for t in (q.get("traps") or ["(none)"]))
-            + f"\n\n⚡ *Shortcut:* {q.get('shortcut', '(none)')}\n"
-            + delta_str
-        )
-        safe_send(uid, msg + _countdown_footer(uid),
-                  parse_mode="Markdown",
-                  reply_markup=_practice_footer_buttons())
-        sess["last_q"] = q
-        sess["last_meta"] = meta
-        sess["current_q"] = None
-        return
-
-    # ============ ANSWER ============
-    correct = (int(selected) == int(q.get("correct_index", -1)))
-    if correct:
-        sess["correct"] = sess.get("correct", 0) + 1
-    else:
-        sess["wrong"] = sess.get("wrong", 0) + 1
-
-    try:
-        before, after = _record_and_delta(uid, subj, chapter, subtopic, "",
-                                           correct, time_taken,
-                                           int(q.get("ideal_time_sec", 60)),
-                                           difficulty)
-        delta_str = _health_delta_text(before, after)
-
-        # SVG bar
-        if SVG_ENABLED and before is not None and after is not None:
-            svg = svg_templates.health_delta_bar(subtopic or "Subtopic", before, after)
-            path = svg_renderer.render_svg(svg, name=f"hd_{uid}_{int(time.time())}")
-            if path:
-                safe_send_photo(uid, path)
-                svg_renderer.cleanup_file(path)
-    except Exception:
-        delta_str = ""
-
-    if correct:
-        head = "✅ *Correct!*"
-    else:
-        user_letter = chr(65 + int(selected)) if 0 <= selected <= 25 else "?"
-        correct_letter = chr(65 + int(q.get("correct_index", 0)))
-        head = f"❌ *Wrong* — You chose *{user_letter}*, correct is *{correct_letter}*"
-
-    msg = (
-        f"{head}\n\n"
-        f"⏱️ Time: {int(time_taken)}s (ideal: {q.get('ideal_time_sec', 60)}s)\n\n"
-        f"📖 *Solution:*\n{convert_latex_envs(q.get('explanation', ''))}\n\n"
-        f"⚠️ *Traps:*\n" + "\n".join(f"• {t}" for t in (q.get("traps") or ["(none)"]))
-        + f"\n\n⚡ *Shortcut:* {q.get('shortcut', '(none)')}\n"
-        + delta_str
-    )
-    safe_send(uid, msg + _countdown_footer(uid),
-              parse_mode="Markdown",
-              reply_markup=_practice_footer_buttons())
-    sess["last_q"] = q
-    sess["last_meta"] = meta
-    sess["current_q"] = None
 
 
 # ==========================================================
 # NUMERICAL ANSWER HANDLER
 # ==========================================================
-def _handle_numerical_answer(uid, text):
-    pending = PENDING_NUMERICAL.pop(uid, None)
-    if not pending:
-        return
-    timer_manager.stop_question_timer(bot, uid)
-    q = pending["q"]
-    meta = pending["meta"]
-    time_taken = time.time() - pending["started"]
-
-    sess = exam_engine.get_session(uid)
-    if not sess:
-        return
-    sess["total_time"] = sess.get("total_time", 0) + time_taken
-    sess["questions_done"] = sess.get("questions_done", 0) + 1
-
-    try:
-        val = float(text.replace(",", "").replace(" ", "").strip())
-    except Exception:
-        PENDING_NUMERICAL[uid] = pending
-        safe_send(uid, "⚠️ Please send a valid number.")
-        return
-
-    correct_val = q.get("correct_value", 0)
-    try:
-        correct = abs(val - float(correct_val)) < 1e-6
-    except Exception:
-        correct = False
-
-    subj = meta.get("subject", "")
-    chapter = meta.get("chapter", "")
-    subtopic = meta.get("subtopic", "")
-    difficulty = q.get("difficulty", "medium")
-
-    if correct:
-        sess["correct"] = sess.get("correct", 0) + 1
-    else:
-        sess["wrong"] = sess.get("wrong", 0) + 1
-
-    try:
-        before, after = _record_and_delta(uid, subj, chapter, subtopic, "",
-                                           correct, time_taken,
-                                           int(q.get("ideal_time_sec", 90)),
-                                           difficulty)
-        delta_str = _health_delta_text(before, after)
-    except Exception:
-        delta_str = ""
-
-    if correct:
-        head = "✅ *Correct!*"
-    else:
-        head = f"❌ *Wrong* — correct value: *{correct_val}*"
-
-    msg = (
-        f"{head}\n\n"
-        f"⏱️ Time: {int(time_taken)}s (ideal {q.get('ideal_time_sec', 90)}s)\n"
-        f"Your answer: `{text}`\n\n"
-        f"📖 *Solution:*\n{convert_latex_envs(q.get('explanation', ''))}\n\n"
-        f"⚠️ *Traps:*\n" + "\n".join(f"• {t}" for t in (q.get("traps") or ["(none)"]))
-        + f"\n\n⚡ *Shortcut:* {q.get('shortcut', '(none)')}\n"
-        + delta_str
-    )
-    safe_send(uid, msg + _countdown_footer(uid),
-              parse_mode="Markdown",
-              reply_markup=_practice_footer_buttons())
-    sess["last_q"] = q
-    sess["last_meta"] = meta
-    sess["current_q"] = None
 
 
 # ==========================================================
@@ -5536,70 +5586,6 @@ def _handle_test_poll(uid, sess, poll_answer):
 # ==========================================================
 # TEST — numerical answer during test
 # ==========================================================
-def _handle_test_numerical(uid, text):
-    pending = PENDING_NUMERICAL.pop(uid, None)
-    if not pending:
-        return
-    q = pending["q"]
-    meta = pending["meta"]
-    time_taken = time.time() - pending["started"]
-
-    sess = exam_engine.get_session(uid)
-    if not sess:
-        return
-
-    try:
-        val = float(text.replace(",", "").replace(" ", "").strip())
-    except Exception:
-        PENDING_NUMERICAL[uid] = pending
-        safe_send(uid, "⚠️ Please send a valid number.")
-        return
-
-    try:
-        correct_val = float(q.get("correct_value", 0))
-        correct = abs(val - correct_val) < 1e-6
-    except Exception:
-        correct = False
-        correct_val = q.get("correct_value", "?")
-
-    q_type = "numerical"
-    user_answer_repr = text.strip() if text.strip() else "?"
-
-    if correct:
-        sess["correct"] = sess.get("correct", 0) + 1
-    else:
-        sess["wrong"] = sess.get("wrong", 0) + 1
-
-    sess.setdefault("answers_log", []).append({
-        "q": q,
-        "meta": meta,
-        "q_type": q_type,
-        "user_answer": user_answer_repr,
-        "correct": correct,
-        "time_taken": time_taken,
-    })
-
-    sess["questions_done"] = sess.get("questions_done", 0) + 1
-    sess["total_time"] = sess.get("total_time", 0) + time_taken
-    sess["plan_index"] = sess.get("plan_index", 0) + 1
-
-    try:
-        health.record_attempt(
-            uid,
-            meta.get("subject", ""),
-            meta.get("chapter", ""),
-            meta.get("subtopic", ""),
-            "",
-            correct,
-            int(time_taken),
-            int(q.get("ideal_time_sec", 90)),
-            difficulty=q.get("difficulty", "medium"),
-        )
-    except Exception:
-        pass
-
-    sess["current_q"] = None
-    _send_next_test_q(uid)
 
 
 # ==========================================================
@@ -6106,92 +6092,6 @@ def _preload_concept(uid, count=3):
 # ==========================================================
 # CONCEPTUAL — send next question
 # ==========================================================
-def _send_next_concept_q(uid):
-    sess = exam_engine.get_session(uid)
-    if not sess or sess.get("mode") != "conceptual":
-        return
-
-    plan = sess.get("plan", [])
-    idx = sess.get("index", 0)
-    if idx >= len(plan):
-        _concept_finish(uid)
-        return
-
-    exam = sess.get("exam")
-    subj = sess.get("subject")
-    chapter = sess.get("chapter")
-    sub = plan[idx]
-    ttype = sess.get("test_type", "general")
-
-    queue = PRELOAD_QUEUE.get(uid, [])
-    q = queue.pop(0) if queue else None
-
-    if not q:
-        timer_manager.start_generating_timer(bot, uid, "question")
-        diff = "hard" if ttype == "exception" else "medium"
-        q = exam_engine.generate_question(exam, subj, chapter, sub,
-                                           q_type="mcq", difficulty=diff)
-        timer_manager.stop_generating_timer(bot, uid)
-        if not q:
-            tries = _bump_retry(uid)
-            if tries >= 3:
-                _reset_retry(uid)
-                safe_send(uid, "⚠️ Could not generate question. Try /exam again.")
-                _concept_finish(uid)
-                return
-            safe_send(uid, f"🔄 Regenerating... ({tries}/3)")
-            time.sleep(2)
-            _send_next_concept_q(uid)
-            return
-        _reset_retry(uid)
-        q["_meta"] = {"subject": subj, "chapter": chapter, "subtopic": sub}
-
-    sess["current_q"] = q
-    sess["current_started"] = time.time()
-    sess["current_meta"] = q["_meta"]
-
-    options = q.get("options", [])[:4]
-    if len(options) < 2:
-        sess["index"] = idx + 1
-        _send_next_concept_q(uid)
-        return
-    options_skip = options + ["🚪 Skip"]
-
-    total = len(plan)
-    header = (
-        f"[Conceptual | {ttype.title()} | Q{idx+1}/{total}]\n"
-        f"📌 AI-Generated · Deep reasoning\n"
-        f"📖 {subj} → {chapter} → {sub[:25]}"
-    )
-    full_q = f"{header}\n\n{q['question']}"
-
-    svg_code = q.get("svg")
-    if svg_code and SVG_ENABLED:
-        path = svg_renderer.render_svg(svg_code, name=f"cq_{uid}")
-        if path:
-            safe_send_photo(uid, path)
-            svg_renderer.cleanup_file(path)
-
-    try:
-        if len(full_q) <= 290:
-            bot.send_poll(chat_id=uid, question=full_q[:300],
-                          options=options_skip[:10], type="quiz",
-                          correct_option_id=int(q.get("correct_index", 0)),
-                          explanation="Result in final report.",
-                          is_anonymous=False)
-        else:
-            safe_send(uid, f"📝 *Question*\n\n{full_q}", parse_mode="Markdown")
-            time.sleep(0.4)
-            bot.send_poll(chat_id=uid, question="👆 Tap your answer:",
-                          options=options_skip[:10], type="quiz",
-                          correct_option_id=int(q.get("correct_index", 0)),
-                          explanation="Result in final report.",
-                          is_anonymous=False)
-        _preload_concept(uid, count=3)
-    except Exception as e:
-        safe_send(uid, f"🔄 Retry... {e}")
-        time.sleep(1)
-        _send_next_concept_q(uid)
 
 
 # ==========================================================
@@ -6373,12 +6273,13 @@ def _notes_capture_chapter(message, subj, ch_list):
         return
     chapter = ch_list[idx]
     _generate_notes_begin(uid, subj, chapter)
+    return  # legacy body below was merged into this function; must not run here
 
 
 # ==========================================================
 # NOTES — begin generation with part state
 # ==========================================================
-# def _generate_notes_begin(uid, subject, chapter):
+def _notes_generate_legacy(uid, subject, chapter):
     p = load_profile(uid)
     exam = health.exam_of(p) or "JEE_MAIN"
     data = health.load_subject_data(subject, exam)
@@ -6434,7 +6335,7 @@ def _notes_capture_chapter(message, subj, ch_list):
     _send_next_notes_batch(uid)
 
 
-# def _send_next_notes_batch(uid):
+def _notes_next_batch_legacy(uid):
     p = load_profile(uid)
     state = p.get("_notes_state")
     if not state:
@@ -6534,55 +6435,6 @@ def cmd_continue(message):
 # ==========================================================
 # LEADERBOARD
 # ==========================================================
-def _compute_leaderboard(level_filter=None):
-    entries = []
-    if not os.path.exists(PROFILE_DIR):
-        return entries
-    for fname in os.listdir(PROFILE_DIR):
-        if not fname.endswith(".json"):
-            continue
-        uid_str = fname.replace(".json", "")
-        try:
-            with open(os.path.join(PROFILE_DIR, fname)) as f:
-                p = json.load(f)
-        except Exception:
-            continue
-        if not p.get("secured") or not p.get("name"):
-            continue
-        if not p.get("leaderboard_optin", True):
-            continue
-        if not p.get("exams"):
-            continue
-
-        lvl = (p.get("level") or "").lower()
-        if level_filter == "junior" and lvl != "junior":
-            continue
-        if level_filter == "senior" and lvl not in ("senior", "dropper"):
-            continue
-
-        summary = health.attempts_summary(p)
-        if summary["attempted"] < 20:
-            continue
-
-        r = health.overall_health(p)
-        h = r.get("overall") or 0
-        pct = health.predict_percentile(h)
-        score = 0.4 * h + 0.4 * pct + 0.2 * min(100, summary["attempted"] / 5)
-
-        entries.append({
-            "uid": uid_str,
-            "hku": p.get("hku_id", "—"),
-            "name": p.get("name"),
-            "institute": p.get("institute", "—"),
-            "level": p.get("level", "—"),
-            "health": round(h, 1),
-            "percentile": pct,
-            "attempted": summary["attempted"],
-            "accuracy": summary["accuracy"],
-            "score": round(score, 1),
-        })
-    entries.sort(key=lambda x: x["score"], reverse=True)
-    return entries
 
 
 @bot.message_handler(commands=['leaderboard'])
@@ -8396,14 +8248,6 @@ _original_safe_send = safe_send
 _original_safe_edit = safe_edit
 
 
-def _looks_like_rich(text):
-    """Detect if text contains markdown/LaTeX that benefits from rich rendering."""
-    if not text:
-        return False
-    indicators = ["$$", "$", "**", "##", "# ", "\\(", "\\[", "\\frac",
-                  "\\tau", "\\int", "\\sum", "\\alpha", "\\beta", "\\vec",
-                  "\\sqrt", "\\begin{", "\\end{"]
-    return any(ind in text for ind in indicators)
 
 
 def safe_send(chat_id, text, parse_mode=None, reply_markup=None):
@@ -8517,175 +8361,10 @@ print("bot.py Chunk 11 loaded: rich text overrides ready.")
 NOTES_MAX_PAGES_PER_REQUEST = 10
 
 
-def _estimate_pages(subtopics_count, concepts_count):
-    """Local math — decide page count from concept count."""
-    if concepts_count <= 0:
-        return 1
-    # Aim for ~10-14 concepts per page
-    pages = max(2, (concepts_count + 13) // 14)
-    # Cap at reasonable max
-    if pages > 20:
-        pages = 20
-    return pages
 
 
-def _generate_notes_begin(uid, subject, chapter):
-    p = load_profile(uid)
-    exam = health.exam_of(p) or "JEE_MAIN"
-    data = health.load_subject_data(subject, exam)
-    if not data or chapter not in data:
-        safe_send(uid, "❌ No data for chapter.")
-        return
-
-    subs = data[chapter]
-    subtopics_list = []
-    for sub, val in subs.items():
-        cl = val.get("adv", []) if isinstance(val, dict) else val
-        subtopics_list.append({"name": sub, "concepts": list(cl)})
-
-    total_concepts = sum(len(s["concepts"]) for s in subtopics_list)
-    total_subtopics = len(subtopics_list)
-
-    # Show "Analyzing" briefly
-    calc_msg = bot.send_message(uid, "⏱️ Analyzing chapter scope...")
-    time.sleep(1.5)
-
-    total_pages = _estimate_pages(total_subtopics, total_concepts)
-
-    # Delete "analyzing"
-    try:
-        bot.delete_message(uid, calc_msg.message_id)
-    except Exception:
-        pass
-
-    # Split subtopics across pages — keep page balance
-    n_subs = len(subtopics_list)
-    subs_per_page = max(1, (n_subs + total_pages - 1) // total_pages)
-    groups = []
-    for i in range(0, n_subs, subs_per_page):
-        groups.append(subtopics_list[i:i + subs_per_page])
-
-    # Ensure we don't have more groups than total_pages
-    if len(groups) > total_pages:
-        # Merge extras
-        while len(groups) > total_pages:
-            last = groups.pop()
-            groups[-1].extend(last)
-    # Ensure we have at least total_pages groups
-    while len(groups) < total_pages and len(groups) < n_subs:
-        # Split the largest group
-        groups.sort(key=len, reverse=True)
-        biggest = groups.pop(0)
-        if len(biggest) < 2:
-            break
-        mid = len(biggest) // 2
-        groups.append(biggest[:mid])
-        groups.append(biggest[mid:])
-
-    total_parts = len(groups)
-
-    p["_notes_state"] = {
-        "subject": subject,
-        "chapter": chapter,
-        "exam": exam,
-        "groups": groups,
-        "current_part": 0,
-        "total_parts": total_parts,
-        "concepts_total": total_concepts,
-        "subtopics_total": total_subtopics,
-        "pages_this_request": 0,
-        "last_notes": "",
-    }
-    save_profile(uid, p)
-
-    safe_send(uid,
-        f"📝 *{chapter}*\n\n"
-        f"📖 Subtopics: *{total_subtopics}*\n"
-        f"🧠 Concepts: *{total_concepts}*\n"
-        f"📄 Pages required: *{total_parts}*\n\n"
-        f"_Sending pages one by one..._",
-        parse_mode="Markdown")
-    time.sleep(0.5)
-    _send_next_notes_part(uid)
 
 
-def _send_next_notes_part(uid):
-    p = load_profile(uid)
-    state = p.get("_notes_state")
-    if not state:
-        safe_send(uid, "No notes session.")
-        return
-
-    current = state.get("current_part", 0)
-    total = state.get("total_parts", 1)
-    pages_this_req = state.get("pages_this_request", 0)
-
-    # All pages done?
-    if current >= total:
-        p.pop("_notes_state", None)
-        save_profile(uid, p)
-        safe_send(uid,
-            f"✅ *All {total} pages delivered* for {state['chapter']}.\n\n"
-            "Ask me anything about it, or /notes for another chapter.",
-            parse_mode="Markdown")
-        return
-
-    # Hit 10-page per-request limit?
-    if pages_this_req >= NOTES_MAX_PAGES_PER_REQUEST:
-        safe_send(uid,
-            f"📄 *{current}/{total} pages delivered*\n\n"
-            f"_10-page batch complete. Type_ `/continue` _for the next batch._",
-            parse_mode="Markdown")
-        p["_notes_state"] = state
-        save_profile(uid, p)
-        return
-
-    # Generate next page
-    group = state["groups"][current]
-    part_num = current + 1
-
-    topics_text = ""
-    for st in group:
-        topics_text += f"\n## {st['name']}\n"
-        for c in st["concepts"]:
-            topics_text += f"- {c}\n"
-
-    timer_manager.start_generating_timer(bot, uid, f"page {part_num}/{total}")
-
-    prompt = (
-        f"Write SHORT NOTES Part {part_num} of {total} for JEE preparation.\n"
-        f"Chapter: {state['chapter']} ({state['subject']})\n\n"
-        f"Cover these subtopics thoroughly:\n{topics_text}\n\n"
-        "FORMAT REQUIREMENTS:\n"
-        "- Use markdown: ## for subtopic headings, **bold** for key terms\n"
-        "- Use $$...$$ for display equations (LaTeX INSIDE the $$)\n"
-        "- Use $...$ for inline math\n"
-        "- Include definitions, key formulas, traps, shortcuts\n"
-        "- Friendly senior tone (Hey, look at this...)\n"
-        "- Cover EVERY listed concept\n"
-        "- Do NOT include a title — the bot already adds header\n"
-    )
-
-    notes = ai_client.ask_hamilton(state["exam"], prompt)
-    timer_manager.stop_generating_timer(bot, uid)
-
-    if not notes:
-        safe_send(uid, f"⚠️ Could not generate page {part_num}. Type /continue to retry.")
-        return
-
-    header = f"📝 *{state['chapter']}* — Page {part_num}/{total}\n\n"
-    full = header + notes + _countdown_footer(uid)
-    safe_send(uid, full, parse_mode="Markdown")
-
-    state["current_part"] = part_num
-    state["pages_this_request"] = pages_this_req + 1
-    state["last_notes"] = notes[:800]
-    p["_notes_state"] = state
-    save_profile(uid, p)
-
-    # Auto-send next page after short delay
-    time.sleep(1)
-    _send_next_notes_part(uid)
 
 
 # Override /continue to reset per-request counter
@@ -8767,209 +8446,11 @@ def _send_rich_question_and_poll(uid, header_md, question_md, options, correct_i
 # ==========================================================
 # OVERRIDE — _send_next_practice
 # ==========================================================
-def _send_next_practice(uid):
-    p = load_profile(uid)
-    exam = p.get("_practice_exam") or health.exam_of(p)
-    level = p.get("_practice_level", "medium")
-    if not exam:
-        safe_send(uid, "❌ Exam not set.")
-        return
-
-    queue = PRELOAD_QUEUE.get(uid, [])
-    q = queue.pop(0) if queue else None
-
-    if not q:
-        timer_manager.start_generating_timer(bot, uid, "question")
-        subj = _pick_subject_for_practice(p)
-        if not subj:
-            timer_manager.stop_generating_timer(bot, uid)
-            safe_send(uid, "❌ No chapters available.")
-            return
-        custom = p.get("_practice_custom_chapters")
-        allowed = custom.get(subj) if custom else None
-        pick = exam_engine.pick_next_subtopic(p, subj, exam, allowed_chapters=allowed)
-        if not pick:
-            timer_manager.stop_generating_timer(bot, uid)
-            safe_send(uid, "❌ No subtopics found.")
-            return
-        _, ch, sub = pick
-        q_type = "mcq"
-        if exam in ("JEE_MAIN", "JEE_ADV") and random.random() < 0.25:
-            q_type = "numerical"
-        q = exam_engine.generate_question(exam, subj, ch, sub,
-                                           q_type=q_type, difficulty=level)
-        timer_manager.stop_generating_timer(bot, uid)
-        if not q:
-            tries = _bump_retry(uid)
-            if tries >= 3:
-                _reset_retry(uid)
-                safe_send(uid, "⚠️ Could not generate question. Try /exam again.")
-                return
-            safe_send(uid, f"🔄 Regenerating... ({tries}/3)")
-            time.sleep(2)
-            _send_next_practice(uid)
-            return
-        _reset_retry(uid)
-        q["_meta"] = {"subject": subj, "chapter": ch, "subtopic": sub}
-
-    meta = q["_meta"]
-    sess = exam_engine.get_session(uid)
-    if not sess:
-        return
-    sess["current_q"] = q
-    sess["current_started"] = time.time()
-    sess["current_meta"] = meta
-
-    st = q.get("source_type", "AI-Generated")
-    sd = q.get("source_detail", "")
-    diff = q.get("difficulty", level)
-    ideal = q.get("ideal_time_sec", 60)
-    q_num = sess.get("questions_done", 0) + 1
-
-    avg_time = None
-    key = f"{meta['subject']}::{meta['chapter']}::{meta['subtopic']}"
-    stat = p.get("subtopic_stats", {}).get(key)
-    if stat and stat.get("attempts", 0) > 0:
-        avg_time = stat.get("avg_time", 0)
-
-    header_lines = [
-        f"## [{EXAM_NAMES.get(exam, exam)} | {meta['subject']} | Practice | Q{q_num}]",
-        f"📌 Source: {st}" + (f" · {sd}" if sd else ""),
-        f"⚡ {difficulty_str(diff)} | ⏱️ Ideal: {ideal}s" +
-            (f" | 📈 Avg: {int(avg_time)}s" if avg_time else ""),
-        f"📖 {meta['chapter']} → {meta['subtopic']}",
-    ]
-    header_md = "\n".join(header_lines)
-
-    # Numericals go through rich message + text reply (existing flow)
-    if q.get("correct_value") is not None:
-        rich_content = (header_md + "\n\n" +
-                        (q.get("question", "")) +
-                        "\n\n_Type your answer as a number._")
-        try:
-            rich = markdown_to_rich(rich_content)
-            bot.send_rich_message(chat_id=uid, rich_message=rich)
-        except Exception as e:
-            print(f"[RICH-NUM] fallback: {e}")
-            safe_send(uid, rich_content, parse_mode="Markdown")
-        PENDING_NUMERICAL[uid] = {"q": q, "meta": meta, "started": time.time()}
-        timer_manager.start_question_timer(bot, uid)
-        _preload_practice(uid, count=2)
-        return
-
-    # MCQ — send rich question + letter-only poll
-    options = q.get("options", [])[:4]
-    if len(options) < 2:
-        tries = _bump_retry(uid)
-        if tries >= 3:
-            _reset_retry(uid)
-            safe_send(uid, "⚠️ Bad format. Try /exam again.")
-            return
-        safe_send(uid, f"🔄 Regenerating... ({tries}/3)")
-        time.sleep(2)
-        _send_next_practice(uid)
-        return
-    _reset_retry(uid)
-
-    _send_rich_question_and_poll(
-        uid, header_md, q.get("question", ""),
-        options, int(q.get("correct_index", 0)), mode="practice"
-    )
-    timer_manager.start_question_timer(bot, uid)
-    _preload_practice(uid, count=2)
 
 
 # ==========================================================
 # OVERRIDE — _send_next_test_q
 # ==========================================================
-def _send_next_test_q(uid):
-    p = load_profile(uid)
-    sess = exam_engine.get_session(uid)
-    if not sess or sess.get("mode") != "test":
-        return
-    plan = sess.get("plan", [])
-    idx = sess.get("plan_index", 0)
-    if idx >= len(plan):
-        _test_paper_finish(uid)
-        return
-
-    exam = sess.get("exam")
-    subj, ch, sub, q_type, diff = plan[idx]
-
-    queue = PRELOAD_QUEUE.get(uid, [])
-    q = queue.pop(0) if queue else None
-
-    if not q:
-        timer_manager.start_generating_timer(bot, uid, "question")
-        q = exam_engine.generate_question(exam, subj, ch, sub,
-                                           q_type=q_type, difficulty=diff)
-        timer_manager.stop_generating_timer(bot, uid)
-        if not q:
-            tries = _bump_retry(uid)
-            if tries >= 3:
-                _reset_retry(uid)
-                safe_send(uid, "⚠️ Could not generate question. Try /exam again.")
-                _test_paper_finish(uid)
-                return
-            safe_send(uid, f"🔄 Regenerating... ({tries}/3)")
-            time.sleep(2)
-            _send_next_test_q(uid)
-            return
-        _reset_retry(uid)
-        q["_meta"] = {"subject": subj, "chapter": ch, "subtopic": sub}
-        q["_plan_type"] = q_type
-
-    sess["current_q"] = q
-    sess["current_started"] = time.time()
-    sess["current_meta"] = q["_meta"]
-    sess["current_plan_type"] = q_type
-
-    n_done = sess.get("questions_done", 0)
-    n_total = len(plan)
-    st = q.get("source_type", "AI-Generated")
-    sd = q.get("source_detail", "")
-    ideal = q.get("ideal_time_sec", 60)
-    section = _section_tag_for(exam, q_type, n_done, n_total)
-
-    header_lines = [
-        f"## [{EXAM_NAMES.get(exam, exam)} | {subj} | {section} | Q{n_done+1}/{n_total}]",
-        f"📌 Source: {st}" + (f" · {sd}" if sd else ""),
-        f"⚡ {difficulty_str(diff)} | ⏱️ Ideal: {ideal}s",
-        f"📖 {q['_meta']['chapter']} → {sub}",
-    ]
-    header_md = "\n".join(header_lines)
-
-    # Numerical path
-    if q_type == "numerical" or q.get("correct_value") is not None:
-        rich_content = (header_md + "\n\n" + q.get("question", "") +
-                        "\n\n_Type your answer as a number._")
-        try:
-            rich = markdown_to_rich(rich_content)
-            bot.send_rich_message(chat_id=uid, rich_message=rich)
-        except Exception as e:
-            print(f"[RICH-TNUM] fallback: {e}")
-            safe_send(uid, rich_content, parse_mode="Markdown")
-        PENDING_NUMERICAL[uid] = {"q": q, "meta": q["_meta"],
-                                   "started": time.time(), "is_test": True}
-        _preload_test(uid, count=3)
-        return
-
-    # MCQ / Multi / Match → rich + poll
-    options = q.get("options", [])[:4]
-    if len(options) < 2:
-        sess["plan_index"] = idx + 1
-        _send_next_test_q(uid)
-        return
-
-    correct_idx = int(q.get("correct_index", 0))
-    if q_type == "multi" and q.get("correct_indices"):
-        correct_idx = int(q["correct_indices"][0]) if q["correct_indices"] else 0
-
-    _send_rich_question_and_poll(
-        uid, header_md, q.get("question", ""),
-        options, correct_idx, mode="test"
-    )
-    _preload_test(uid, count=3)
 
 
 # ==========================================================
@@ -9649,81 +9130,6 @@ THINKING_MSG = (
 # ----------------------------------------------------------
 # Fix: Notes prompt — exhaustive + no page cap
 # ----------------------------------------------------------
-def _send_next_notes_part(uid):
-    p = load_profile(uid)
-    state = p.get("_notes_state")
-    if not state:
-        safe_send(uid, "No notes session.")
-        return
-
-    current = state.get("current_part", 0)
-    total = state.get("total_parts", 1)
-    pages_this_req = state.get("pages_this_request", 0)
-
-    if current >= total:
-        p.pop("_notes_state", None)
-        save_profile(uid, p)
-        safe_send(uid,
-            f"✅ *All {total} pages delivered* for {state['chapter']}.\n\n"
-            "Ask me anything, or /notes for another chapter.",
-            parse_mode="Markdown")
-        return
-
-    if pages_this_req >= 10:
-        safe_send(uid,
-            f"📄 *{current}/{total} pages delivered*\n\n"
-            f"_10-page batch complete. Type_ `/continue` _for the next batch._",
-            parse_mode="Markdown")
-        return
-
-    group = state["groups"][current]
-    part_num = current + 1
-
-    topics_text = ""
-    for st in group:
-        topics_text += f"\n## {st['name']}\n"
-        for c in st["concepts"]:
-            topics_text += f"- {c}\n"
-
-    timer_manager.start_generating_timer(bot, uid, f"page {part_num}/{total}")
-
-    prompt = (
-        f"Write COMPREHENSIVE JEE short notes — Part {part_num} of {total}.\n"
-        f"Chapter: {state['chapter']} ({state['subject']}, {state['exam']})\n\n"
-        f"Cover these subtopics exhaustively:\n{topics_text}\n\n"
-        "MANDATORY RULES:\n"
-        "1. Write EVERY formula relevant to each subtopic — no shortcuts.\n"
-        "2. Include formulas LINKED from other chapters (e.g., if current topic "
-        "uses intensity, list every intensity formula from wherever it appears).\n"
-        "3. For each concept: definition + formula(s) + 2 common traps + 1 shortcut.\n"
-        "4. Provide Applications 1, 2, 3 — real-world or other-chapter uses.\n"
-        "5. Include 1-2 exceptional cases / edge conditions per concept.\n"
-        "6. Use markdown ## headings, **bold** key terms.\n"
-        "7. Wrap display equations in $$...$$, inline math in $...$.\n"
-        "8. Do NOT give a title — bot adds header.\n"
-        "9. Friendly senior voice — 'Hey, look at this...'\n"
-        "10. Be EXHAUSTIVE. Do not summarize. Depth > brevity.\n"
-    )
-
-    notes = ai_client.ask_hamilton(state["exam"], prompt)
-    timer_manager.stop_generating_timer(bot, uid)
-
-    if not notes:
-        safe_send(uid, f"⚠️ Could not generate page {part_num}. Type /continue to retry.")
-        return
-
-    header = f"## 📝 {state['chapter']} — Page {part_num}/{total}\n\n"
-    full = header + notes + _countdown_footer(uid)
-    safe_send(uid, full, parse_mode="Markdown")
-
-    state["current_part"] = part_num
-    state["pages_this_request"] = pages_this_req + 1
-    state["last_notes"] = notes[:800]
-    p["_notes_state"] = state
-    save_profile(uid, p)
-
-    time.sleep(1)
-    _send_next_notes_part(uid)
 
 
 # Better page estimate — no upper cap, based on concept density
@@ -9933,212 +9339,10 @@ print("bot.py Chunk 15 loaded: remaining bug fixes ready.")
 NOTES_BATCH_SIZE = 10      # API calls per batch before /continue
 
 
-def _ask_ai_page_estimate(exam, chapter, subject, subtopics, concepts):
-    """Ask AI how many pages are needed for exhaustive notes."""
-    topics = "\n".join(f"- {s}" for s in subtopics)
-    concept_list = "\n".join(f"- {c}" for c in concepts[:60])
-
-    prompt = (
-        f"Chapter: {chapter} ({subject}, {exam})\n"
-        f"Subtopics ({len(subtopics)}):\n{topics}\n\n"
-        f"Key concepts ({len(concepts)}):\n{concept_list}\n\n"
-        "Task: Estimate how many PAGES of short notes are needed to make "
-        "a student JEE-ready on this chapter, where each page contains:\n"
-        "• definitions + every formula\n"
-        "• 2-3 traps\n"
-        "• as many applications as needed to solve ALL possible PYQs\n"
-        "• exceptional cases\n"
-        "• shortcuts\n\n"
-        "Rule: one page ≈ one subtopic fully covered with all formulas.\n"
-        "Reply with ONLY a single number (the page count). No text."
-    )
-    try:
-        raw = ai_client.ask_hamilton(exam, prompt)
-    except Exception:
-        return None
-    if not raw:
-        return None
-    import re
-    m = re.search(r"\d+", raw)
-    if not m:
-        return None
-    n = int(m.group(0))
-    if n < 1:
-        n = 1
-    if n > 60:
-        n = 60
-    return n
 
 
-def _generate_notes_begin(uid, subject, chapter):
-    p = load_profile(uid)
-    exam = health.exam_of(p) or "JEE_MAIN"
-    data = health.load_subject_data(subject, exam)
-    if not data or chapter not in data:
-        safe_send(uid, "❌ No data for chapter.")
-        return
-
-    subs = data[chapter]
-    subtopics_list = []
-    all_concepts = []
-    for sub, val in subs.items():
-        cl = val.get("adv", []) if isinstance(val, dict) else val
-        subtopics_list.append({"name": sub, "concepts": list(cl)})
-        all_concepts.extend(list(cl))
-
-    total_concepts = len(all_concepts)
-    total_subtopics = len(subtopics_list)
-
-    # Ask AI for page estimate
-    calc_msg = bot.send_message(uid, "⏱️ Analyzing chapter scope…")
-    total_pages = _ask_ai_page_estimate(
-        exam, chapter, subject,
-        [s["name"] for s in subtopics_list],
-        all_concepts
-    )
-    if not total_pages:
-        # Fallback: 1 page per subtopic
-        total_pages = max(2, total_subtopics)
-
-    try:
-        bot.delete_message(uid, calc_msg.message_id)
-    except Exception:
-        pass
-
-    # Build one group per page (each group = 1 subtopic, or split if subtopic huge)
-    groups = []
-    for st in subtopics_list:
-        concepts = st["concepts"]
-        if len(concepts) <= 12:
-            groups.append([st])
-        else:
-            # Split large subtopic into chunks of ~10 concepts
-            for i in range(0, len(concepts), 10):
-                chunk = concepts[i:i + 10]
-                groups.append([{"name": f"{st['name']} (part {i//10 + 1})",
-                                "concepts": chunk}])
-
-    # If AI estimated more pages than groups, that's fine — we just use groups
-    # If AI estimated fewer, split further
-    while len(groups) < total_pages and any(len(g[0]["concepts"]) > 4 for g in groups):
-        groups.sort(key=lambda g: len(g[0]["concepts"]), reverse=True)
-        big = groups.pop(0)
-        st = big[0]
-        half = len(st["concepts"]) // 2
-        groups.append([{"name": st["name"] + " (a)",
-                        "concepts": st["concepts"][:half]}])
-        groups.append([{"name": st["name"] + " (b)",
-                        "concepts": st["concepts"][half:]}])
-
-    total_parts = len(groups)
-
-    p["_notes_state"] = {
-        "subject": subject,
-        "chapter": chapter,
-        "exam": exam,
-        "groups": groups,
-        "current_part": 0,
-        "total_parts": total_parts,
-        "concepts_total": total_concepts,
-        "subtopics_total": total_subtopics,
-        "pages_this_request": 0,
-        "last_notes": "",
-    }
-    save_profile(uid, p)
-
-    safe_send(uid,
-        f"📝 *{chapter}*\n\n"
-        f"📖 Subtopics: *{total_subtopics}*\n"
-        f"🧠 Concepts: *{total_concepts}*\n"
-        f"📄 Pages required: *{total_parts}*\n\n"
-        f"_Pages will be generated one by one. "
-        f"Every {NOTES_BATCH_SIZE} pages I'll ask you to /continue._",
-        parse_mode="Markdown")
-    time.sleep(0.6)
-    _send_next_notes_part(uid)
 
 
-def _send_next_notes_part(uid):
-    p = load_profile(uid)
-    state = p.get("_notes_state")
-    if not state:
-        safe_send(uid, "No notes session.")
-        return
-
-    current = state.get("current_part", 0)
-    total = state.get("total_parts", 1)
-    pages_this_req = state.get("pages_this_request", 0)
-
-    if current >= total:
-        p.pop("_notes_state", None)
-        save_profile(uid, p)
-        safe_send(uid,
-            f"✅ *All {total} pages delivered* for {state['chapter']}.\n\n"
-            "Ask me anything, or /notes for another chapter.",
-            parse_mode="Markdown")
-        return
-
-    if pages_this_req >= NOTES_BATCH_SIZE:
-        safe_send(uid,
-            f"📄 *{current}/{total} pages delivered*\n\n"
-            f"_Batch of {NOTES_BATCH_SIZE} complete._\n"
-            f"Type `/continue` for the next batch.",
-            parse_mode="Markdown")
-        return
-
-    group = state["groups"][current]
-    part_num = current + 1
-
-    topics_text = ""
-    for st in group:
-        topics_text += f"\n### {st['name']}\n"
-        for c in st["concepts"]:
-            topics_text += f"- {c}\n"
-
-    timer_manager.start_generating_timer(bot, uid, f"page {part_num}/{total}")
-
-    prompt = (
-        f"You are writing EXHAUSTIVE JEE short notes — Page {part_num} of {total}.\n"
-        f"Chapter: {state['chapter']} ({state['subject']}, {state['exam']})\n\n"
-        f"Subtopics to fully cover on this page:\n{topics_text}\n\n"
-        "MANDATORY RULES:\n"
-        "1. Write EVERY formula related to these subtopics — no skipping.\n"
-        "2. Include formulas LINKED from other chapters (e.g., if intensity or "
-        "force appears, list all its forms from every relevant chapter).\n"
-        "3. Structure for each subtopic:\n"
-        "   ### <Subtopic name>\n"
-        "   **Definition** — one line\n"
-        "   **Formulas** — every formula with variable meanings\n"
-        "   **Traps** — 2-3 common mistakes\n"
-        "   **Applications** — include AS MANY as needed so a student can "
-        "solve ANY previous-year question on this subtopic. Do not limit to 3.\n"
-        "   **Exceptional cases** — edge conditions, anomalies\n"
-        "   **Shortcut** — if any\n"
-        "4. Use $$...$$ for display math, $...$ for inline math.\n"
-        "5. Friendly senior voice: 'Hey, look at this…'\n"
-        "6. No title — bot adds header.\n"
-        "7. Depth over brevity. Be thorough.\n"
-    )
-
-    notes = ai_client.ask_hamilton(state["exam"], prompt)
-    timer_manager.stop_generating_timer(bot, uid)
-
-    if not notes:
-        safe_send(uid, f"⚠️ Could not generate page {part_num}. Type /continue to retry.")
-        return
-
-    header = f"## 📝 {state['chapter']} — Page {part_num}/{total}\n\n"
-    full = header + notes + _countdown_footer(uid)
-    safe_send(uid, full, parse_mode="Markdown")
-
-    state["current_part"] = part_num
-    state["pages_this_request"] = pages_this_req + 1
-    state["last_notes"] = notes[:1200]
-    p["_notes_state"] = state
-    save_profile(uid, p)
-
-    time.sleep(1)
-    _send_next_notes_part(uid)
 
 
 @bot.message_handler(commands=['continue_disabled_' + 'c16'])
@@ -10802,109 +10006,6 @@ def _ask_ai_page_estimate(exam, chapter, subject, subtopics, concepts):
 # ----------------------------------------------------------
 # Better notes prompt — matrix-aware, formulas-mandatory
 # ----------------------------------------------------------
-def _send_next_notes_part(uid):
-    p = load_profile(uid)
-    state = p.get("_notes_state")
-    if not state:
-        safe_send(uid, "No notes session.")
-        return
-
-    current = state.get("current_part", 0)
-    total = state.get("total_parts", 1)
-    pages_this_req = state.get("pages_this_request", 0)
-
-    if current >= total:
-        p.pop("_notes_state", None)
-        save_profile(uid, p)
-        safe_send(uid,
-            f"✅ *All {total} pages delivered* for {state['chapter']}.\n\n"
-            "Ask me anything, or /notes for another chapter.",
-            parse_mode="Markdown")
-        return
-
-    if pages_this_req >= 10:
-        safe_send(uid,
-            f"📄 *{current}/{total} pages delivered*\n\n"
-            f"_Batch of 10 complete._\n"
-            f"Type `/continue` for the next batch.",
-            parse_mode="Markdown")
-        return
-
-    group = state["groups"][current]
-    part_num = current + 1
-
-    topics_text = ""
-    for st in group:
-        topics_text += f"\n### {st['name']}\n"
-        for c in st["concepts"]:
-            topics_text += f"- {c}\n"
-
-    timer_manager.start_generating_timer(bot, uid, f"page {part_num}/{total}")
-
-    prompt = (
-        f"You are writing COMPLETE JEE short notes — Page {part_num} of {total}.\n"
-        f"Chapter: {state['chapter']} ({state['subject']}, {state['exam']})\n\n"
-        f"Cover these subtopics FULLY on this page:\n{topics_text}\n\n"
-        "ABSOLUTE REQUIREMENTS:\n"
-        "1. Write EVERY formula relevant to each subtopic. Zero omissions.\n"
-        "2. Include formulas from OTHER chapters that connect to these "
-        "subtopics (e.g., eigenvalues relate to characteristic polynomials).\n"
-        "3. Structure for each subtopic:\n"
-        "   ### <Subtopic>\n"
-        "   **Definition** — one line\n"
-        "   **Formulas** — EVERY formula, each wrapped in $$...$$ or $...$\n"
-        "   **Traps** — 2-3 common mistakes students make\n"
-        "   **Applications** — as many as needed to solve every possible PYQ. "
-        "Do not limit the count. Real-world and cross-chapter uses.\n"
-        "   **Exceptional cases** — edge conditions, special scenarios\n"
-        "   **Shortcut** — a memory trick or fast method\n\n"
-        "4. CRITICAL — MATRICES/DETERMINANTS: use proper LaTeX environments:\n"
-        "   $$A = \\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}$$\n"
-        "   $$\\det(A) = \\begin{vmatrix} a & b \\\\ c & d \\end{vmatrix} = ad - bc$$\n"
-        "   Wrap environment blocks in $$...$$ or they will not render.\n\n"
-        "5. All math MUST use $ for inline, $$ for display. Raw LaTeX without "
-        "$ markers will be unreadable.\n"
-        "6. Friendly senior voice: 'Hey, look at this…'\n"
-        "7. Do NOT write a title — the bot adds the header.\n"
-        "8. Depth > brevity. Never shorten formulas. Be exhaustive."
-    )
-
-    notes = ai_client.ask_hamilton(state["exam"], prompt)
-    timer_manager.stop_generating_timer(bot, uid)
-
-    if not notes:
-        safe_send(uid, f"⚠️ Could not generate page {part_num}. Type /continue to retry.")
-        return
-
-    header = f"## 📝 {state['chapter']} — Page {part_num}/{total}\n\n"
-    full = header + notes + _countdown_footer(uid)
-    safe_send(uid, full, parse_mode="Markdown")
-
-    # .md file for copyability
-    try:
-        import os
-        os.makedirs("notes_files", exist_ok=True)
-        fname = f"notes_files/{state['chapter'].replace(' ','_')}_p{part_num}.md"
-        with open(fname, "w") as nf:
-            nf.write(f"# {state['chapter']} — Page {part_num}/{total}\n\n")
-            nf.write(notes)
-        with open(fname, "rb") as nf:
-            bot.send_document(uid, nf)
-        try:
-            os.remove(fname)
-        except Exception:
-            pass
-    except Exception as e:
-        print(f"[NOTES-MD] {e}")
-
-    state["current_part"] = part_num
-    state["pages_this_request"] = pages_this_req + 1
-    state["last_notes"] = notes[:1200]
-    p["_notes_state"] = state
-    save_profile(uid, p)
-
-    time.sleep(1)
-    _send_next_notes_part(uid)
 
 
 print("bot.py Chunk 19 loaded: better page estimate + matrix-aware notes.")
@@ -10920,143 +10021,8 @@ from notes_engine import analyze_chapter, generate_page
 NOTES_BATCH = 10
 
 
-def _generate_notes_begin(uid, subject, chapter):
-    p = load_profile(uid)
-    exam = health.exam_of(p) or "JEE_MAIN"
-    data = health.load_subject_data(subject, exam)
-    if not data or chapter not in data:
-        safe_send(uid, "❌ No data for chapter.")
-        return
-
-    subs = data[chapter]
-    subtopics = list(subs.keys())
-    concepts = {s: (subs[s].get("adv", []) if isinstance(subs[s], dict) else subs[s])
-                for s in subtopics}
-    flat_concepts = sum(concepts.values(), [])
-
-    calc_msg = bot.send_message(uid, "⏱️ Analyzing chapter scope…")
-    analysis = analyze_chapter(exam, subject, chapter, subtopics, flat_concepts)
-
-    try:
-        bot.delete_message(uid, calc_msg.message_id)
-    except Exception:
-        pass
-
-    total = analysis["pages_required"]
-    ctype = analysis["chapter_type"]
-
-    # Group subtopics per page
-    n = len(subtopics)
-    per_page = max(1, (n + total - 1) // total)
-    groups = []
-    for i in range(0, n, per_page):
-        chunk = subtopics[i:i + per_page]
-        groups.append([{"name": s, "concepts": concepts[s]} for s in chunk])
-    while len(groups) < total and any(len(g) > 1 for g in groups):
-        groups.sort(key=len, reverse=True)
-        big = groups.pop(0)
-        mid = len(big) // 2
-        groups.append(big[:mid])
-        groups.append(big[mid:])
-    total = len(groups)
-
-    p["_notes_state"] = {
-        "subject": subject,
-        "chapter": chapter,
-        "exam": exam,
-        "chapter_type": ctype,
-        "groups": groups,
-        "current_part": 0,
-        "total_parts": total,
-        "pages_this_request": 0,
-        "concepts_total": len(flat_concepts),
-        "subtopics_total": len(subtopics),
-        "last_notes": "",
-    }
-    save_profile(uid, p)
-
-    safe_send(uid,
-        f"📝 *{chapter}*\n\n"
-        f"📖 Subtopics: *{len(subtopics)}*\n"
-        f"🧠 Concepts: *{len(flat_concepts)}*\n"
-        f"📄 Pages required: *{total}*\n"
-        f"🎯 Type: *{ctype}*\n\n"
-        f"_Sending pages one by one. "
-        f"Every {NOTES_BATCH} pages I'll ask for_ `/continue` _._",
-        parse_mode="Markdown")
-    time.sleep(0.6)
-    _send_next_notes_part(uid)
 
 
-def _send_next_notes_part(uid):
-    p = load_profile(uid)
-    state = p.get("_notes_state")
-    if not state:
-        return
-
-    current = state.get("current_part", 0)
-    total = state.get("total_parts", 1)
-    pages_req = state.get("pages_this_request", 0)
-
-    if current >= total:
-        p.pop("_notes_state", None)
-        save_profile(uid, p)
-        safe_send(uid,
-            f"✅ *All {total} pages delivered* for {state['chapter']}.",
-            parse_mode="Markdown")
-        return
-
-    if pages_req >= NOTES_BATCH:
-        safe_send(uid,
-            f"📄 *{current}/{total} pages delivered*\n\n"
-            f"_Type_ `/continue` _for the next batch._",
-            parse_mode="Markdown")
-        return
-
-    group = state["groups"][current]
-    part_num = current + 1
-
-    timer_manager.start_generating_timer(bot, uid, f"page {part_num}/{total}")
-
-    page_text = generate_page(
-        state["exam"], state["subject"], state["chapter"],
-        part_num, total, group, state.get("chapter_type", "mixed")
-    )
-
-    timer_manager.stop_generating_timer(bot, uid)
-
-    if not page_text:
-        safe_send(uid, f"⚠️ Could not generate page {part_num}. Type /continue to retry.")
-        return
-
-    header = f"## 📝 {state['chapter']} — Page {part_num}/{total}\n\n"
-    full = header + page_text + _countdown_footer(uid)
-    safe_send(uid, full, parse_mode="Markdown")
-
-    # .md copy
-    try:
-        import os
-        os.makedirs("notes_files", exist_ok=True)
-        fname = f"notes_files/{state['chapter'].replace(' ','_')}_p{part_num}.md"
-        with open(fname, "w") as nf:
-            nf.write(header + page_text)
-        with open(fname, "rb") as nf:
-            bot.send_document(uid, nf)
-        try:
-            os.remove(fname)
-        except Exception:
-            pass
-    except Exception as e:
-        print(f"[NOTES-MD] {e}")
-
-    state["current_part"] = part_num
-    state["pages_this_request"] = pages_req + 1
-    state["last_notes"] = page_text[:800]
-    p["_notes_state"] = state
-    save_profile(uid, p)
-
-    time.sleep(1)
-    _send_next_notes_part(uid)
 
 
 print("bot.py Chunk 20 loaded: notes_engine pipeline ready.")
@@ -11265,95 +10231,6 @@ def _compute_leaderboard(level_filter=None):
 # ----------------------------------------------------------
 # /find — full user profile
 # ----------------------------------------------------------
-@bot.message_handler(commands=['find'])
-def cmd_find(message):
-    uid = message.chat.id
-    parts = message.text.strip().split()
-    if len(parts) < 2:
-        safe_send(uid,
-            "🔍 *Search a user*\n\n"
-            "Usage: `/find HKU-000001`\n\n"
-            "_Reply with the exact HKU ID (uppercase)._",
-            parse_mode="Markdown")
-        return
-    hku = parts[1].strip().upper()
-    if not hku.startswith("HKU-"):
-        safe_send(uid, "❌ ID format must be HKU-XXXXXX")
-        return
-
-    found_uid = find_user_by_hku_id(hku)
-    if not found_uid:
-        safe_send(uid, f"❌ No user found with ID {hku}.")
-        return
-
-    try:
-        target = load_profile(int(found_uid))
-    except Exception:
-        target = load_profile(found_uid)
-    if not target or not target.get("secured"):
-        safe_send(uid, "❌ User profile not available.")
-        return
-
-    stats = _profile_stats(target)
-
-    lines = [
-        f"🔍 *Profile — {target.get('name','—')}*",
-        "",
-        f"🆔 {hku}",
-        f"🏫 {target.get('institute','—')}",
-        f"🎓 {target.get('level','—')}",
-        f"📚 {', '.join(EXAM_NAMES.get(e,e) for e in target.get('exams',[]))}",
-        f"📅 Year: {target.get('target_year','—')}",
-        "",
-        "━━━ 📖 Chapters ━━━",
-    ]
-    for subj, count in stats["chapters_per_subject"].items():
-        lines.append(f"   {subj}: {count} chapters")
-    lines.append(f"   Total: {stats['total_chapters']}")
-
-    lines += [
-        "",
-        "━━━ 📊 Attempts (all modes) ━━━",
-        f"Total attempted: *{stats['attempts']}*",
-        f"✅ Correct: {stats['correct']}",
-        f"❌ Wrong: {stats['wrong']}",
-        f"🎯 Accuracy: *{stats['accuracy']}%*",
-        "",
-        "━━━ 🧪 Test History ━━━",
-        f"Tests written: *{stats['test_count']}*",
-    ]
-
-    for t in stats["tests"][-3:]:
-        lines.append(
-            f"   • {t['exam']}: {t['total_score']}/{t['total_max']}")
-
-    lines += [
-        "",
-        "━━━ ❤️ Health ━━━",
-        f"Overall: *{stats['overall_health'] or 0}/100*",
-    ]
-    for subj, sd in stats["subjects"].items():
-        h = sd.get("health")
-        if h is not None:
-            lines.append(f"   {subj}: {h}/100")
-
-    lines += [
-        "",
-        "━━━ 🏆 Rank Prediction (from tests) ━━━",
-        f"Tier: *{stats['rank_tier']}*",
-        f"Percentile: *{stats['percentile']}*",
-    ]
-
-    safe_send(uid, "\n".join(lines), parse_mode="Markdown")
-
-    if SVG_ENABLED and stats["overall_health"] is not None:
-        subj_data = {s: d.get("health") for s, d in stats["subjects"].items()}
-        svg = svg_templates.combined_progress(stats["overall_health"], subj_data)
-        path = svg_renderer.render_svg(svg, name=f"find_{found_uid}")
-        if path:
-            safe_send_photo(uid, path,
-                            caption=f"{target.get('name','')} — Progress")
-            svg_renderer.cleanup_file(path)
 
 
 # ----------------------------------------------------------
@@ -11592,22 +10469,45 @@ import threading, time, json, urllib.parse, os, traceback
 EXAM_MAX = {"JEE_MAIN": 300, "JEE_ADV": 360, "EAPCET": 160, "NEET": 720}
 
 def get_user_stats(p):
-    """Safely calculates best percentage from tests or practice."""
-    test_history = p.get("test_history", [])
-    subtopic_stats = p.get("subtopic_stats", {})
-    
+    """Safely calculates best percentage from tests or practice.
+
+    subtopic_stats is stored flat by health.py, i.e.
+    "Subject::Chapter::Subtopic" -> {attempts, correct, ...}.
+    Older profiles used a nested subject -> chapter -> stats layout, so both
+    shapes are accepted here; anything else is skipped instead of crashing.
+    """
+    test_history = p.get("test_history", []) or []
+    subtopic_stats = p.get("subtopic_stats", {}) or {}
+
     total_correct = 0
     total_attempted = 0
-    for subj, chapters in subtopic_stats.items():
-        for ch, data in chapters.items():
-            total_correct += data.get("correct", 0)
-            total_attempted += data.get("attempted", 0)
-            
+
+    def _absorb(stat):
+        nonlocal total_correct, total_attempted
+        if not isinstance(stat, dict):
+            return
+        try:
+            total_correct += int(stat.get("correct", 0) or 0)
+            total_attempted += int(stat.get("attempts", stat.get("attempted", 0)) or 0)
+        except (TypeError, ValueError):
+            return
+
+    for _topic, _stat in subtopic_stats.items():
+        if not isinstance(_stat, dict):
+            continue
+        if any(k in _stat for k in ("attempts", "attempted", "correct")):
+            _absorb(_stat)                       # flat "Subject::Chapter::Subtopic" shape
+        else:
+            for _inner in _stat.values():        # nested subject -> chapter -> stats shape
+                _absorb(_inner)
+
     best_pct = 0
     if total_attempted > 0:
         best_pct = (total_correct / total_attempted) * 100
     elif test_history:
-        valid_scores = [(t.get("total_score", 0) / t.get("total_max", 1) * 100) for t in test_history if t.get("total_max", 0) > 0]
+        valid_scores = [(t.get("total_score", 0) / t.get("total_max", 1) * 100)
+                        for t in test_history
+                        if isinstance(t, dict) and t.get("total_max", 0) > 0]
         if valid_scores: best_pct = max(valid_scores)
     else:
         best_pct = 10.0 # Baseline
@@ -11753,69 +10653,6 @@ from notes_engine import analyze_chapter, generate_page
 NOTES_BATCH = 10
 
 
-def _generate_notes_begin(uid, subject, chapter):
-    p = load_profile(uid)
-    exam = health.exam_of(p) or "JEE_MAIN"
-    data = health.load_subject_data(subject, exam)
-    if not data or chapter not in data:
-        safe_send(uid, "❌ No data for chapter.")
-        return
-
-    subs = data[chapter]
-    subtopics = list(subs.keys())
-    concepts = {s: (subs[s].get("adv", []) if isinstance(subs[s], dict) else subs[s])
-                for s in subtopics}
-    flat = sum(concepts.values(), [])
-
-    calc_msg = bot.send_message(uid, "⏱️ Analyzing chapter scope…")
-    analysis = analyze_chapter(exam, subject, chapter, subtopics, flat)
-    try:
-        bot.delete_message(uid, calc_msg.message_id)
-    except Exception:
-        pass
-
-    total = analysis["pages_required"]
-    ctype = analysis["chapter_type"]
-
-    n = len(subtopics)
-    per_page = max(1, (n + total - 1) // total)
-    groups = []
-    for i in range(0, n, per_page):
-        chunk = subtopics[i:i + per_page]
-        groups.append([{"name": s, "concepts": concepts[s]} for s in chunk])
-    while len(groups) < total and any(len(g) > 1 for g in groups):
-        groups.sort(key=len, reverse=True)
-        big = groups.pop(0)
-        mid = len(big) // 2
-        groups.append(big[:mid])
-        groups.append(big[mid:])
-    total = len(groups)
-
-    p["_notes_state"] = {
-        "subject": subject,
-        "chapter": chapter,
-        "exam": exam,
-        "chapter_type": ctype,
-        "groups": groups,
-        "current_part": 0,
-        "total_parts": total,
-        "pages_this_request": 0,
-        "concepts_total": len(flat),
-        "subtopics_total": len(subtopics),
-    }
-    save_profile(uid, p)
-
-    safe_send(uid,
-        f"📝 *{chapter}*\n\n"
-        f"📖 Subtopics: *{len(subtopics)}*\n"
-        f"🧠 Concepts: *{len(flat)}*\n"
-        f"📄 Pages required: *{total}*\n"
-        f"🎯 Type: *{ctype}*\n\n"
-        f"_Sending .md files one by one. "
-        f"Every {NOTES_BATCH} pages I'll ask for_ `/continue` _._",
-        parse_mode="Markdown")
-    time.sleep(0.6)
-    _send_next_notes_part(uid)
 
 
 def _send_next_notes_part(uid):
@@ -11921,93 +10758,6 @@ print("bot.py Chunk 23 loaded: notes file-only + continue fixed.")
 # bot.py — Chunk 24: Bulletproof /continue handler
 # ==========================================================
 
-@bot.message_handler(commands=['continue'])
-def cmd_continue(message):
-    uid = message.chat.id
-    p = load_profile(uid)
-    state = p.get("_notes_state")
-    if not state:
-        safe_send(uid, "No notes in progress. Type /notes to start.")
-        return
-
-    current = state.get("current_part", 0)
-    total = state.get("total_parts", 1)
-
-    if current >= total:
-        safe_send(uid, f"✅ All {total} pages already delivered for {state['chapter']}.")
-        p.pop("_notes_state", None)
-        save_profile(uid, p)
-        return
-
-    safe_send(uid, f"▶️ Continuing from page {current+1}…")
-
-    # Directly generate up to 10 pages (no recursion)
-    for i in range(NOTES_BATCH):
-        p = load_profile(uid)
-        state = p.get("_notes_state")
-        if not state:
-            break
-        curr = state.get("current_part", 0)
-        tot = state.get("total_parts", 1)
-        if curr >= tot:
-            break
-
-        group = state["groups"][curr]
-        part_num = curr + 1
-
-        timer_manager.start_generating_timer(bot, uid, f"page {part_num}/{tot}")
-        page_text = generate_page(
-            state["exam"], state["subject"], state["chapter"],
-            part_num, tot, group, state.get("chapter_type", "mixed"))
-        timer_manager.stop_generating_timer(bot, uid)
-
-        if not page_text:
-            safe_send(uid, f"⚠️ Page {part_num} failed. Try /continue again.")
-            break
-
-        header = f"# {state['chapter']} — Page {part_num}/{tot}\n\n"
-        content = header + page_text
-        try:
-            import os
-            os.makedirs("notes_files", exist_ok=True)
-            safe_name = state['chapter'].replace(' ', '_').replace('/', '_')
-            fname = f"notes_files/{safe_name}_p{part_num}.md"
-            with open(fname, "w") as nf:
-                nf.write(content)
-            with open(fname, "rb") as nf:
-                bot.send_document(uid, nf,
-                    caption=f"📝 {state['chapter']} — Page {part_num}/{tot}")
-            try:
-                os.remove(fname)
-            except Exception:
-                pass
-        except Exception as e:
-            print(f"[NOTES-FILE] {e}")
-            safe_send(uid, content)
-
-        state["current_part"] = part_num
-        state["pages_this_request"] = 0
-        p["_notes_state"] = state
-        save_profile(uid, p)
-        time.sleep(0.5)
-
-    # After batch → show status
-    p = load_profile(uid)
-    state = p.get("_notes_state")
-    if state:
-        curr = state.get("current_part", 0)
-        tot = state.get("total_parts", 1)
-        if curr < tot:
-            safe_send(uid,
-                f"📄 *{curr}/{tot} pages delivered*\n\n"
-                f"_Type_ `/continue` _for the next batch._",
-                parse_mode="Markdown")
-        else:
-            p.pop("_notes_state", None)
-            save_profile(uid, p)
-            safe_send(uid,
-                f"✅ *All {tot} pages delivered* for {state['chapter']}.",
-                parse_mode="Markdown")
 
 
 print("bot.py Chunk 24 loaded: bulletproof /continue ready.")
@@ -12022,128 +10772,6 @@ from notes_engine import analyze_chapter, generate_page
 import threading as _threading
 
 
-def _generate_notes_begin(uid, subject, chapter):
-    p = load_profile(uid)
-    exam = health.exam_of(p) or "JEE_MAIN"
-    data = health.load_subject_data(subject, exam)
-    if not data or chapter not in data:
-        safe_send(uid, "❌ No data for chapter.")
-        return
-
-    subs = data[chapter]
-    subtopics = list(subs.keys())
-    concepts = {s: (subs[s].get("adv", []) if isinstance(subs[s], dict) else subs[s])
-                for s in subtopics}
-    flat = sum(concepts.values(), [])
-
-    calc_msg = bot.send_message(uid, "⏱️ Analyzing chapter scope…")
-    analysis = analyze_chapter(exam, subject, chapter, subtopics, flat)
-    try:
-        bot.delete_message(uid, calc_msg.message_id)
-    except Exception:
-        pass
-
-    total = analysis["pages_required"]
-    ctype = analysis["chapter_type"]
-
-    n = len(subtopics)
-    per_page = max(1, (n + total - 1) // total)
-    groups = []
-    for i in range(0, n, per_page):
-        chunk = subtopics[i:i + per_page]
-        groups.append([{"name": s, "concepts": concepts[s]} for s in chunk])
-    while len(groups) < total and any(len(g) > 1 for g in groups):
-        groups.sort(key=len, reverse=True)
-        big = groups.pop(0)
-        mid = len(big) // 2
-        groups.append(big[:mid])
-        groups.append(big[mid:])
-    total = len(groups)
-
-    p["_notes_state"] = {
-        "subject": subject,
-        "chapter": chapter,
-        "exam": exam,
-        "chapter_type": ctype,
-        "groups": groups,
-        "current_part": 0,
-        "total_parts": total,
-        "concepts_total": len(flat),
-        "subtopics_total": len(subtopics),
-    }
-    save_profile(uid, p)
-
-    safe_send(uid,
-        f"📝 *{chapter}*\n\n"
-        f"📖 Subtopics: *{len(subtopics)}*\n"
-        f"🧠 Concepts: *{len(flat)}*\n"
-        f"📄 Pages required: *{total}*\n"
-        f"🎯 Type: *{ctype}*\n\n"
-        f"_Generating all {total} pages automatically. This may take a few minutes._",
-        parse_mode="Markdown")
-    time.sleep(0.5)
-
-    # Background thread — sends all pages without asking /continue
-    def _worker():
-        for _ in range(total + 2):  # safety cap
-            p2 = load_profile(uid)
-            st = p2.get("_notes_state")
-            if not st:
-                break
-            curr = st.get("current_part", 0)
-            tot = st.get("total_parts", 1)
-            if curr >= tot:
-                break
-
-            group = st["groups"][curr]
-            part_num = curr + 1
-
-            timer_manager.start_generating_timer(bot, uid, f"page {part_num}/{tot}")
-            page_text = generate_page(
-                st["exam"], st["subject"], st["chapter"],
-                part_num, tot, group, st.get("chapter_type", "mixed"))
-            timer_manager.stop_generating_timer(bot, uid)
-
-            if not page_text:
-                safe_send(uid, f"⚠️ Page {part_num} failed. Stopping.")
-                break
-
-            header = f"# {st['chapter']} — Page {part_num}/{tot}\n\n"
-            content = header + page_text
-            try:
-                import os
-                os.makedirs("notes_files", exist_ok=True)
-                safe_name = st['chapter'].replace(' ', '_').replace('/', '_')
-                fname = f"notes_files/{safe_name}_p{part_num}.md"
-                with open(fname, "w") as nf:
-                    nf.write(content)
-                with open(fname, "rb") as nf:
-                    bot.send_document(uid, nf,
-                        caption=f"📝 {st['chapter']} — Page {part_num}/{tot}")
-                try:
-                    os.remove(fname)
-                except Exception:
-                    pass
-            except Exception as e:
-                print(f"[NOTES-FILE] {e}")
-                safe_send(uid, content)
-
-            st["current_part"] = part_num
-            p2["_notes_state"] = st
-            save_profile(uid, p2)
-            time.sleep(0.7)
-
-        # Final
-        p3 = load_profile(uid)
-        st3 = p3.get("_notes_state")
-        if st3 and st3.get("current_part", 0) >= st3.get("total_parts", 1):
-            p3.pop("_notes_state", None)
-            save_profile(uid, p3)
-            safe_send(uid,
-                f"✅ *All {st3['total_parts']} pages delivered* for {st3['chapter']}.",
-                parse_mode="Markdown")
-
-    _threading.Thread(target=_worker, daemon=True).start()
 
 
 # Old /continue handlers now redundant, but keep a friendly message
@@ -12703,16 +11331,6 @@ def _send_next_concept_q_fixed(uid):
 # Wrap the concept start in try/except and provide fallback.
 _orig_start_concept = _concept_capture_count
 
-def _concept_capture_count_safe(message, subj, chapter):
-    try:
-        return _orig_start_concept(message, subj, chapter)
-    except NameError as e:
-        print(f"[FIX] NameError caught: {e}")
-        safe_send(message.chat.id,
-                  "⚠️ Setup glitch detected. Please /exam again.")
-    except Exception as e:
-        print(f"[FIX] Exception: {e}")
-        safe_send(message.chat.id, f"⚠️ Error: {e}")
 
 
 # ==========================================================
@@ -17476,6 +16094,51 @@ def safe_edit(chat_id, message_id, text, parse_mode=None, reply_markup=None):
 
 
 print("bot.py Chunk 31 loaded: developer credit footer ready.")
+
+
+# ==========================================================
+# HOSTING HEALTH ENDPOINT (Render / any PaaS that wants a port)
+# The bot only polls Telegram and never binds a port, so a Render
+# *Web Service* fails with "No open ports detected". When PORT is
+# set (Render sets it automatically) we serve a tiny health route
+# in a background thread. Running locally PORT is unset, so this
+# does nothing and the normal bot behaviour is unchanged.
+# ==========================================================
+def _start_health_server():
+    import os as _hos
+    import threading as _hthr
+
+    _port = _hos.environ.get("PORT")
+    if not _port:
+        return
+    try:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class _HealthHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                _body = b"OK - Hamilton Study AI bot is running"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(_body)))
+                self.end_headers()
+                self.wfile.write(_body)
+
+            def do_HEAD(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        _srv = ThreadingHTTPServer(("0.0.0.0", int(_port)), _HealthHandler)
+        _hthr.Thread(target=_srv.serve_forever, daemon=True).start()
+        print(f"🌐 Health endpoint listening on 0.0.0.0:{_port}")
+    except Exception as _e:
+        print(f"⚠️ Health endpoint not started: {_e}")
+
+
+_start_health_server()
 
 
 # ==========================================================

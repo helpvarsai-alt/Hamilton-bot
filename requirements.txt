@@ -1,0 +1,24 @@
+# Hamilton Study AI - runtime dependencies for bot.py
+# Install:  pip install -r requirements.txt
+# Verified on Python 3.12 (see .python-version)
+
+# Telegram Bot API wrapper: `import telebot`, `telebot.types`
+# InputRichMessage (used for rich messages) requires a recent release.
+pyTelegramBotAPI==4.37.1
+
+# HTTP calls (ai_client.py, payment/UPI checks)
+requests==2.34.2
+
+# ai_client.py uses cachetools.TTLCache
+cachetools==8.0.4
+
+# `from fpdf import FPDF` (notes / result PDFs)
+fpdf2==2.9.0
+
+# Graph + math rendering (`import matplotlib`, `import numpy as np`)
+matplotlib==3.11.2
+numpy==2.5.5
+
+# UPI QR codes in the store module
+qrcode[pil]==8.2
+pillow==13.0.0
