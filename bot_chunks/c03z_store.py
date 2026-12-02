@@ -36,7 +36,8 @@ PRODUCTS = {
     "8": {"name": "⚛️ Physics", "price": 369, "cost": 230, "link": "https://wa.me/p/27177195635293074/918074231426"},
     "9": {"name": "📐 Mathematics", "price": 319, "cost": 150, "link": "https://wa.me/p/28258833240380540/918074231426"},
     "10": {"name": "🧪 Chemistry", "price": 329, "cost": 190, "link": "https://wa.me/p/27775224768808817/918074231426"},
-    "ai_1y": {"name": "🤖 Hamilton AI Plan (1 Year)", "price": 600, "cost": 0, "is_ai": True, "years": 1, "link": "https://wa.me/p/28858350743773416/918074231426"}
+    "ai_1y": {"name": "🤖 Hamilton AI Plan (1 Year)", "price": 600, "cost": 0, "is_ai": True, "years": 1, "days": 365, "tag": "1Y", "link": "https://wa.me/p/28858350743773416/918074231426"},
+    "ai_3m": {"name": "🤖 Hamilton AI Plan (3 Months)", "price": 300, "cost": 0, "is_ai": True, "months": 3, "days": 90, "tag": "3M", "link": "https://wa.me/p/28858350743773416/918074231426"}
 }
 
 FAMGATEWAY_API_KEY = "fam_e90eb23d48d77a1312e9845512c35bb47879e923"
@@ -620,14 +621,27 @@ def admin_verify(call, order=None):
             user_name = order.get("name", "User")
             
             if is_ai:
-                years = 1; safe_name = "".join(ch for ch in user_name if ch.isalnum())[:10].capitalize()
-                key = f"HK-AI-{safe_name}-{years}Y-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
-                exp_date = _dt_safe.datetime.now() + _dt_safe.timedelta(days=365 * int(years))
+                ai_pids = [pid for pid in cart.keys() if PRODUCTS.get(pid, {}).get("is_ai")]
+                if not ai_pids:
+                    _txt = (order.get("items_txt") or "")
+                    if "3 month" in _txt.lower():
+                        ai_pids = ["ai_3m"]
+                    else:
+                        ai_pids = ["ai_1y"]
+                _has_3m = any((pid == "ai_3m") or (PRODUCTS.get(pid, {}).get("months") == 3) for pid in ai_pids)
+                _has_1y = any((pid == "ai_1y") or (PRODUCTS.get(pid, {}).get("years") == 1) for pid in ai_pids)
+                if _has_3m and not _has_1y:
+                    _tag = "3M"; _days = 90; _plan = "3 Months"
+                else:
+                    _tag = "1Y"; _days = 365; _plan = "1 Year"
+                safe_name = "".join(ch for ch in user_name if ch.isalnum())[:10].capitalize()
+                key = f"HK-AI-{safe_name}-{_tag}-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+                exp_date = _dt_safe.datetime.now() + _dt_safe.timedelta(days=_days)
                 
                 if not os.path.exists("data/paid_keys.json"): json.dump({}, open("data/paid_keys.json", "w"))
                 try: pk = json.load(open("data/paid_keys.json"))
                 except: pk = {}
-                pk[key] = {"user_id": target_uid, "name": user_name, "years": years, "order_id": order.get("order_id"), "purchase_date": _dt_safe.datetime.now().isoformat(), "expires_at": exp_date.isoformat(), "status": "ACTIVE"}
+                pk[key] = {"user_id": target_uid, "name": user_name, "plan": _plan, "days": _days, "order_id": order.get("order_id"), "purchase_date": _dt_safe.datetime.now().isoformat(), "expires_at": exp_date.isoformat(), "status": "ACTIVE"}
                 json.dump(pk, open("data/paid_keys.json", "w"), indent=2)
                 
                 bot.send_message(target_uid, f"🎉 <b>Payment Verified for Hamilton AI!</b>\nYour payment has been settled in our bank account. Your order is confirmed.\n\n🔑 <b>Your Key:</b> <code>{key}</code>{TRUST_LINKS}", parse_mode="HTML")
@@ -642,7 +656,7 @@ def admin_verify(call, order=None):
                         f"📅 <b>Date & Time:</b> {now_str}\n"
                         f"⏱ <b>Verified In:</b> Manual Approval\n"
                         f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                        f"📦 <b>Item:</b> Hamilton AI Premium (1 Year)\n"
+                        f"📦 <b>Item:</b> Hamilton AI Premium ({_plan})\n"
                         f"💵 <b>Total Paid:</b> ₹{order.get('amount'):.2f}\n"
                         f"📍 <b>Location:</b> Digital Delivery\n"
                         f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
