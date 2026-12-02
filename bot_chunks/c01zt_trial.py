@@ -30,7 +30,9 @@ def trigger_trial(uid):
             try: p = json.load(open(profile_file))
             except: pass
         p["pending_key"] = existing_key
-        p["secured"] = False
+        # Never demote an account that already activated: re-sending the same
+        # key used to flip secured back to False and lock the user out.
+        p["secured"] = bool(p.get("secured"))
         json.dump(p, open(profile_file, "w"), indent=2)
 
         msg = f"""🎉 <b>Hamilton Study AI — Free Trial Access!</b>

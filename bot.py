@@ -1,19 +1,48 @@
 import json, os, time, threading, glob
 
+def _atomic_dump(path, obj):
+    """Write JSON via a temp file + os.replace so a crash can never truncate the DB."""
+    tmp = f"{path}.tmp{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+
+
 def scan_and_classify():
     """Scans extracted books and papers, classifies, and updates DB."""
     db_path = "data/pyq_master.json"
     stats_path = "data/chapter_stats.json"
     
     try:
-        db = json.load(open(db_path))
-    except:
+        with open(db_path, encoding="utf-8") as _fh:
+            db = json.load(_fh)
+    except FileNotFoundError:
         db = {"practice": {}, "practice_adv": {}, "papers": {}}
+    except Exception as _e:
+        # A half-written DB must never be replaced with an empty one.
+        print(f"⚠️ [Classifier] DB unreadable, skipping this pass: {_e}")
+        return
         
     if "practice" not in db: db["practice"] = {}
     
     stats = {}
     updated = False
+
+    # clear temp files left behind by a killed writer
+    for _stale in glob.glob(db_path + ".tmp*"):
+        try:
+            os.remove(_stale)
+        except Exception:
+            pass
     
     # 1. Scan Extracted Books (Maths, Physics, etc.)
     for file_path in glob.glob("data/extracted_books_v3/*.json"):
@@ -64,13 +93,14 @@ def scan_and_classify():
                 seen = set()
                 unique_qs = []
                 for q in db["practice"][subj][ch]["normal"]:
-                    if q["img"] not in seen:
-                        seen.add(q["img"])
+                    _key = q.get("img") or (q.get("q_num"), q.get("source"), q.get("chapter"))
+                    if _key not in seen:
+                        seen.add(_key)
                         unique_qs.append(q)
                 db["practice"][subj][ch]["normal"] = unique_qs
                 
-        json.dump(db, open(db_path, "w"), indent=2)
-        json.dump(stats, open(stats_path, "w"), indent=2)
+        _atomic_dump(db_path, db)
+        _atomic_dump(stats_path, stats)
         print(f"✅ [Classifier] Auto-classified {len(stats)} chapters.")
 
 def classifier_worker():
@@ -1475,7 +1505,9 @@ def trigger_trial(uid):
             try: p = json.load(open(profile_file))
             except: pass
         p["pending_key"] = existing_key
-        p["secured"] = False
+        # Never demote an account that already activated: re-sending the same
+        # key used to flip secured back to False and lock the user out.
+        p["secured"] = bool(p.get("secured"))
         json.dump(p, open(profile_file, "w"), indent=2)
 
         msg = f"""🎉 <b>Hamilton Study AI — Free Trial Access!</b>
@@ -2086,7 +2118,7 @@ def handle_inline_btn(call):
     else: st["step"] += 1
     advance_wizard(uid)
 
-@bot.message_handler(func=lambda m: PLANNER_STATE.get(m.chat.id, {}).get("active") and QUESTIONS[PLANNER_STATE[m.chat.id]["step"]-1]["type"] in ["time", "text"])
+@bot.message_handler(func=lambda m: not (m.text or "").startswith("/") and PLANNER_STATE.get(m.chat.id, {}).get("active") and QUESTIONS[PLANNER_STATE[m.chat.id]["step"]-1]["type"] in ["time", "text"])
 def handle_text_input(message):
     uid = message.chat.id; st = PLANNER_STATE[uid]; q = QUESTIONS[st["step"]-1]
     if q["type"] == "time":
@@ -3345,7 +3377,7 @@ def cmd_graph(message):
     p = load_profile(uid)
     r = health.overall_health(p)
     if r["overall"] is None:
-#         bot.reply_to(message, "📭 No data yet. /exam first.")
+        safe_send(uid, "📭 No data yet. Take a test with /exam first.")
         return
     subj_data = {s: d["health"] for s, d in r["subjects"].items()}
     svg = svg_templates.combined_progress(r["overall"], subj_data)
@@ -5021,6 +5053,13 @@ def start_practice(uid):
     selected += random.sample(pyq_list, min(6, len(pyq_list)))
     selected += random.sample(ai_list, min(4, len(ai_list)))
     random.shuffle(selected)
+
+    if not selected:
+        # No questions available yet: say so instead of "all questions complete".
+        bot.send_message(uid, "🎯 Set your exam with /mode first, then open /exam to practise.",
+                         parse_mode="HTML")
+        state["active"] = False
+        return
 
     state["qs"] = selected
     state["idx"] = 0
@@ -16096,6 +16135,57 @@ def safe_edit(chat_id, message_id, text, parse_mode=None, reply_markup=None):
 
 
 print("bot.py Chunk 31 loaded: developer credit footer ready.")
+
+
+@bot.message_handler(commands=['pyq'])
+def cmd_pyq(message):
+    """The help menu advertises /pyq; PYQ practice lives in the Exam Center."""
+    return cmd_exam(message)
+
+
+# ==========================================================
+# COMMAND SAFETY WHILE A PROMPT IS PENDING
+# telebot hands the next message to the pending next-step handler
+# before command handlers, so /cancel, /help or /status typed at a
+# prompt were swallowed as the answer (the planner even appended
+# "/cancel" to a time field). Commands now bypass the prompt and
+# the prompt stays queued for the next real answer.
+# ==========================================================
+def _install_command_safe_next_steps():
+    def _notify(new_messages):
+        for _m in list(new_messages):
+            if (_m.text or "").lstrip().startswith("/"):
+                continue
+            _handlers = bot.next_step_backend.get_handlers(_m.chat.id)
+            if not _handlers:
+                continue
+            for _h in _handlers:
+                try:
+                    bot._exec_task(_h["callback"], _m, *_h["args"], **_h["kwargs"])
+                except Exception as _e:
+                    print(f"⚠️ next-step failed: {type(_e).__name__}: {_e}")
+            try:
+                new_messages.remove(_m)
+            except ValueError:
+                pass
+
+    bot._notify_next_handlers = _notify
+
+    # Only one prompt should be pending per chat: without this, /notes then
+    # /select queued two handlers and one answer was consumed by both.
+    _orig_register = bot.register_next_step_handler
+
+    def _single_pending_step(message, callback, *a, **k):
+        try:
+            bot.clear_step_handler_by_chat_id(message.chat.id)
+        except Exception:
+            pass
+        return _orig_register(message, callback, *a, **k)
+
+    bot.register_next_step_handler = _single_pending_step
+
+
+_install_command_safe_next_steps()
 
 
 # ==========================================================

@@ -262,7 +262,7 @@ def handle_inline_btn(call):
     else: st["step"] += 1
     advance_wizard(uid)
 
-@bot.message_handler(func=lambda m: PLANNER_STATE.get(m.chat.id, {}).get("active") and QUESTIONS[PLANNER_STATE[m.chat.id]["step"]-1]["type"] in ["time", "text"])
+@bot.message_handler(func=lambda m: not (m.text or "").startswith("/") and PLANNER_STATE.get(m.chat.id, {}).get("active") and QUESTIONS[PLANNER_STATE[m.chat.id]["step"]-1]["type"] in ["time", "text"])
 def handle_text_input(message):
     uid = message.chat.id; st = PLANNER_STATE[uid]; q = QUESTIONS[st["step"]-1]
     if q["type"] == "time":

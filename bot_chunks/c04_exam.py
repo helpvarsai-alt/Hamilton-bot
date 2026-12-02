@@ -49,6 +49,13 @@ def start_practice(uid):
     selected += random.sample(ai_list, min(4, len(ai_list)))
     random.shuffle(selected)
 
+    if not selected:
+        # No questions available yet: say so instead of "all questions complete".
+        bot.send_message(uid, "🎯 Set your exam with /mode first, then open /exam to practise.",
+                         parse_mode="HTML")
+        state["active"] = False
+        return
+
     state["qs"] = selected
     state["idx"] = 0
     state["active"] = True

@@ -1,19 +1,48 @@
 import json, os, time, threading, glob
 
+def _atomic_dump(path, obj):
+    """Write JSON via a temp file + os.replace so a crash can never truncate the DB."""
+    tmp = f"{path}.tmp{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+
+
 def scan_and_classify():
     """Scans extracted books and papers, classifies, and updates DB."""
     db_path = "data/pyq_master.json"
     stats_path = "data/chapter_stats.json"
     
     try:
-        db = json.load(open(db_path))
-    except:
+        with open(db_path, encoding="utf-8") as _fh:
+            db = json.load(_fh)
+    except FileNotFoundError:
         db = {"practice": {}, "practice_adv": {}, "papers": {}}
+    except Exception as _e:
+        # A half-written DB must never be replaced with an empty one.
+        print(f"⚠️ [Classifier] DB unreadable, skipping this pass: {_e}")
+        return
         
     if "practice" not in db: db["practice"] = {}
     
     stats = {}
     updated = False
+
+    # clear temp files left behind by a killed writer
+    for _stale in glob.glob(db_path + ".tmp*"):
+        try:
+            os.remove(_stale)
+        except Exception:
+            pass
     
     # 1. Scan Extracted Books (Maths, Physics, etc.)
     for file_path in glob.glob("data/extracted_books_v3/*.json"):
@@ -64,13 +93,14 @@ def scan_and_classify():
                 seen = set()
                 unique_qs = []
                 for q in db["practice"][subj][ch]["normal"]:
-                    if q["img"] not in seen:
-                        seen.add(q["img"])
+                    _key = q.get("img") or (q.get("q_num"), q.get("source"), q.get("chapter"))
+                    if _key not in seen:
+                        seen.add(_key)
                         unique_qs.append(q)
                 db["practice"][subj][ch]["normal"] = unique_qs
                 
-        json.dump(db, open(db_path, "w"), indent=2)
-        json.dump(stats, open(stats_path, "w"), indent=2)
+        _atomic_dump(db_path, db)
+        _atomic_dump(stats_path, stats)
         print(f"✅ [Classifier] Auto-classified {len(stats)} chapters.")
 
 def classifier_worker():
