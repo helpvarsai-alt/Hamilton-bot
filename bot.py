@@ -840,8 +840,10 @@ def _countdown_footer(uid):
 # ==========================================================
 def _pricing_message():
     return (
-        "💰 <b>Price: ₹369</b> — fixed for all exams.\n"
-        "Note: This price is valid for <b>1 year</b> of access.\n\n"
+        "💰 <b>Pricing:</b>\n"
+        "• <b>₹600</b> — 1 year access\n"
+        "• <b>₹300</b> — 3 months access\n"
+        "_Fixed for all exams._\n\n"
         "📞 To get your key, message admin Krishna Vamsi at Hemanth and Krishna Publications:\n"
         "WhatsApp: <a href='https://wa.me/918074231426'>+91 80742 31426</a>"
     )
@@ -4132,7 +4134,7 @@ PRODUCTS = {
     "8": {"name": "⚛️ Physics", "price": 369, "cost": 230, "link": "https://wa.me/p/27177195635293074/918074231426"},
     "9": {"name": "📐 Mathematics", "price": 319, "cost": 150, "link": "https://wa.me/p/28258833240380540/918074231426"},
     "10": {"name": "🧪 Chemistry", "price": 329, "cost": 190, "link": "https://wa.me/p/27775224768808817/918074231426"},
-    "ai_1y": {"name": "🤖 Hamilton AI Plan (1 Year)", "price": 299, "cost": 0, "is_ai": True, "years": 1, "link": "https://wa.me/p/28858350743773416/918074231426"}
+    "ai_1y": {"name": "🤖 Hamilton AI Plan (1 Year)", "price": 600, "cost": 0, "is_ai": True, "years": 1, "link": "https://wa.me/p/28858350743773416/918074231426"}
 }
 
 FAMGATEWAY_API_KEY = "fam_e90eb23d48d77a1312e9845512c35bb47879e923"
@@ -8216,14 +8218,14 @@ def _no_key_message(short=False):
     if short:
         return (
             "🔒 Hamilton needs an activation key.\n\n"
-            f"💰 Price: *₹359* (fixed)\n"
+            f"💰 Price: *₹600/year* or *₹300 for 3 months*\n"
             f"_May vary on your year of selection._\n\n"
             f"📞 Contact admin *Krishna Vamsi* at *Hemanth and Krishna Publications*:\n"
             f"WhatsApp *{WHATSAPP_CONTACT}*"
         )
     return (
         "🔒 *Hamilton needs an activation key to begin.*\n\n"
-        f"💰 *Price: ₹359* — fixed for all exams.\n"
+        f"💰 *Price: ₹600/year or ₹300 for 3 months* — fixed for all exams.\n"
         f"_Note: Price may vary based on your year of selection._\n\n"
         f"📞 To get your key, message admin *Krishna Vamsi* at "
         f"*Hemanth and Krishna Publications*:\n"

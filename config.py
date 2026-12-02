@@ -164,10 +164,11 @@ HEALTH_ACCURACY_WEIGHT = 0.85
 HEALTH_SPEED_WEIGHT = 0.15
 
 # ----------------------------------------------------------
-# PRICING (universal ₹169)
+# PRICING (₹600 per year / ₹300 per 3 months)
 # ----------------------------------------------------------
-PRICE_UNIVERSAL = 169
-PRICING_NOTE = "_Fixed price. Any exam. Full duration of prep._"
+PRICE_UNIVERSAL = 600
+PRICE_3_MONTHS = 300
+PRICING_NOTE = "_₹600 per year or ₹300 per 3 months. Any exam. Fixed price._"
 WHATSAPP_CONTACT = "+91 80742 31426"
 
 # ----------------------------------------------------------

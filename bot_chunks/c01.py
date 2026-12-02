@@ -465,8 +465,10 @@ def _countdown_footer(uid):
 # ==========================================================
 def _pricing_message():
     return (
-        "💰 <b>Price: ₹369</b> — fixed for all exams.\n"
-        "Note: This price is valid for <b>1 year</b> of access.\n\n"
+        "💰 <b>Pricing:</b>\n"
+        "• <b>₹600</b> — 1 year access\n"
+        "• <b>₹300</b> — 3 months access\n"
+        "_Fixed for all exams._\n\n"
         "📞 To get your key, message admin Krishna Vamsi at Hemanth and Krishna Publications:\n"
         "WhatsApp: <a href='https://wa.me/918074231426'>+91 80742 31426</a>"
     )

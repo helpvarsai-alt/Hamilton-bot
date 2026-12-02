@@ -36,7 +36,7 @@ PRODUCTS = {
     "8": {"name": "⚛️ Physics", "price": 369, "cost": 230, "link": "https://wa.me/p/27177195635293074/918074231426"},
     "9": {"name": "📐 Mathematics", "price": 319, "cost": 150, "link": "https://wa.me/p/28258833240380540/918074231426"},
     "10": {"name": "🧪 Chemistry", "price": 329, "cost": 190, "link": "https://wa.me/p/27775224768808817/918074231426"},
-    "ai_1y": {"name": "🤖 Hamilton AI Plan (1 Year)", "price": 299, "cost": 0, "is_ai": True, "years": 1, "link": "https://wa.me/p/28858350743773416/918074231426"}
+    "ai_1y": {"name": "🤖 Hamilton AI Plan (1 Year)", "price": 600, "cost": 0, "is_ai": True, "years": 1, "link": "https://wa.me/p/28858350743773416/918074231426"}
 }
 
 FAMGATEWAY_API_KEY = "fam_e90eb23d48d77a1312e9845512c35bb47879e923"
