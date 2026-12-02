@@ -164,6 +164,122 @@ def _onboarding_level(message):
         reply_markup=telebot.types.ReplyKeyboardRemove(),
         parse_mode="Markdown")
 
+    _ask_gemini_key(uid)
+
+
+# ==========================================================
+# PER-USER GEMINI KEY (BYOK) — asked at the end of onboarding
+# Every user brings their own free Google key. It is stored in
+# their profile and used only for their own AI requests, so the
+# bot never spends anyone else's quota.
+# ==========================================================
+AI_KEY_PENDING = set()
+
+_GEMINI_HELP_STEPS = (
+    "1\ufe0f\u20e3 Tap this link: https://aistudio.google.com/apikey\n"
+    "2\ufe0f\u20e3 Sign in with your *Gmail* (the same Google account).\n"
+    "3\ufe0f\u20e3 Tap the blue *Create API key* button.\n"
+    "4\ufe0f\u20e3 A long code appears starting with *AIza*. Tap *Copy*.\n"
+    "5\ufe0f\u20e3 Come back to this chat, *paste the code here* and send it."
+)
+
+_GEMINI_HELP_TITLE = (
+    "\U0001f511 *One last step: turn on AI answers*\n\n"
+    "Google gives every person a *free* Gemini key. It costs nothing "
+    "and needs no card. It takes about 2 minutes.\n\n"
+)
+
+
+def _gemini_short_help():
+    return (
+        "How to get it in 2 minutes:\n"
+        "\u2022 Open https://aistudio.google.com/apikey\n"
+        "\u2022 Sign in with Gmail\n"
+        "\u2022 Tap *Create API key*\n"
+        "\u2022 Copy the code that starts with *AIza*\n"
+        "\u2022 Paste it here and send"
+    )
+
+
+def _ask_gemini_key(uid):
+    """Send the easy 5-step guide and wait for the key as the next message."""
+    AI_KEY_PENDING.add(uid)
+    markup = telebot.types.InlineKeyboardMarkup()
+    markup.add(telebot.types.InlineKeyboardButton(
+        "\u23ed\ufe0f Skip for now", callback_data="onb_skip_key"))
+    try:
+        bot.send_message(
+            uid,
+            _GEMINI_HELP_TITLE + _GEMINI_HELP_STEPS +
+            "\n\n\u26a0\ufe0f Paste *only the code*. Nobody else can see this chat.",
+            parse_mode="Markdown",
+            reply_markup=markup,
+            disable_web_page_preview=True,
+        )
+    except Exception as e:
+        print(f"Gemini key prompt failed: {e}")
+
+
+def _pending_gemini_key(message):
+    uid = message.chat.id
+    key = (message.text or "").strip().strip('"').strip("'")
+    if len(key) < 20 or " " in key or "\n" in key:
+        bot.reply_to(message, "\u274c That does not look like the key.\n\n" + _gemini_short_help(),
+                     parse_mode="Markdown", disable_web_page_preview=True)
+        return
+    try:
+        import user_ai_keys as _uak
+        ok, why = _uak.validate_key(key)
+    except Exception as e:
+        ok, why = False, str(e)
+    if not ok:
+        bot.reply_to(message, f"\u274c Google did not accept that key ({why}).\n\n" + _gemini_short_help(),
+                     parse_mode="Markdown", disable_web_page_preview=True)
+        return
+    p = load_profile(uid) or {}
+    p["gemini_key"] = key
+    p["gemini_key_added_at"] = datetime.now().isoformat(timespec="seconds")
+    save_profile(uid, p)
+    try:
+        import user_ai_keys as _uak2
+        _uak2.clear_cache(uid)
+    except Exception:
+        pass
+    AI_KEY_PENDING.discard(uid)
+    try:
+        bot.delete_message(uid, message.message_id)  # keep the key out of chat history
+    except Exception:
+        pass
+    bot.send_message(
+        uid,
+        "\u2705 *Key saved!* AI answers are switched on for your account.\n\n"
+        "Type /mode to begin.",
+        parse_mode="Markdown")
+
+
+@bot.message_handler(commands=["apikey", "ai_key"])
+def cmd_apikey(message):
+    _ask_gemini_key(message.chat.id)
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "onb_skip_key")
+def cb_skip_gemini_key(call):
+    uid = call.message.chat.id
+    AI_KEY_PENDING.discard(uid)
+    try:
+        bot.answer_callback_query(call.id, "Skipped")
+    except Exception:
+        pass
+    try:
+        bot.edit_message_reply_markup(uid, call.message.message_id, reply_markup=None)
+    except Exception:
+        pass
+    bot.send_message(
+        uid,
+        "\U0001f44d No problem. Add the key anytime by sending /apikey.\n\n"
+        "Type /mode to begin.")
+
+
 # ==========================================================
 # /start, /mode, /status, etc...
 # ==========================================================

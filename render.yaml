@@ -37,16 +37,8 @@ services:
     autoDeploy: true
     envVars:
       # BotFather token. Required: the bot refuses to start without it.
+      # AI keys are NOT environment variables any more: every user pastes
+      # their own free Gemini key in the chat (onboarding or /apikey), and it
+      # is stored only in that user's profile.
       - key: TELEGRAM_TOKEN
         sync: false
-      # Groq keys are rotated through GROQ_API_KEY_1..8; one is enough to run.
-      - key: GROQ_API_KEY_1
-        sync: false
-      - key: GROQ_API_KEY_2
-        sync: false
-      - key: GROQ_API_KEY_3
-        sync: false
-      - key: GROQ_API_KEY_4
-        sync: false
-      # Optional second provider, same rotation scheme:
-      # GEMINI_API_KEY_1..8 — add them in the dashboard if you use Gemini.

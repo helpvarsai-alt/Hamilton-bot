@@ -54,13 +54,17 @@ def _env_key_ring(name, max_keys=8):
 
 
 TELEGRAM_TOKEN = _env_secret("TELEGRAM_TOKEN")
-GROQ_KEYS = _env_key_ring("GROQ_API_KEY")
-GEMINI_KEYS = _env_key_ring("GEMINI_API_KEY")
+
+# Shared AI keys were removed on purpose: every user now brings their own
+# free Gemini key, stored in their profile and used only for their own
+# requests (see user_ai_keys.py and /apikey). The names stay defined so
+# older imports keep working, but there is nothing to rotate.
+GROQ_KEYS = []
+GEMINI_KEYS = []
 
 if not TELEGRAM_TOKEN:
     print("⚠️ TELEGRAM_TOKEN is not set — add it to .env (local) or Render → Environment.")
-if not GROQ_KEYS:
-    print("⚠️ GROQ_API_KEY_1..N are not set — AI features will be unavailable.")
+print("🔑 AI keys are per-user (BYOK). Users add theirs with /apikey.")
 
 ADMIN_CHAT_ID = 8857708587
 ADMIN_UNBLOCK_CODE = "HK-MASTER-2026-X9"

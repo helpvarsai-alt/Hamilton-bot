@@ -27,6 +27,41 @@ GEMINI_URL_TPL = ("https://generativelanguage.googleapis.com/v1beta/"
 
 # Rotation state
 _LOCK = threading.Lock()
+
+# ── Per-user key context (BYOK) ──────────────────
+# bot.py sets the requesting user before each handler runs, so every AI call
+# made on that user's behalf uses that user's own Gemini key. Requests coming
+# from timer threads have no user and get a friendly "add your key" message.
+_TL = threading.local()
+
+AI_KEY_REQUIRED_MSG = (
+    "🔑 *AI needs your free Gemini key*\n\n"
+    "Send /apikey and I will show you 5 easy steps. "
+    "Google gives the key free and no card is needed."
+)
+
+
+def set_current_user(uid):
+    try:
+        _TL.uid = uid
+    except Exception:
+        pass
+
+
+def current_user():
+    return getattr(_TL, "uid", None)
+
+
+def _user_gemini_key():
+    uid = current_user()
+    if uid is None:
+        return ""
+    try:
+        import user_ai_keys
+        return user_ai_keys.get_key(uid) or ""
+    except Exception as e:
+        print("[AI KEYS] %s" % e)
+        return ""
 _ROTATION = []  # list of (provider, key_index)
 for i in range(len(GROQ_KEYS)):
     _ROTATION.append(("groq", i))
@@ -154,25 +189,39 @@ def _call_gemini(kidx, system, user, max_tokens=4000, temperature=0.6):
 # ==========================================================
 # ROUTER — try providers in rotation
 # ==========================================================
-def _route_call(system, user, max_tokens=4000, temperature=0.6):
-    # Try up to N different providers
-    for attempt in range(6):
-        ptype, kidx = _get_next_provider()
-        if not ptype:
-            print("[ROUTER] All providers in cooldown")
-            return None
-
-        if ptype == "groq":
-            result = _call_groq(kidx, system, user, max_tokens, temperature)
+def _call_gemini_key(key, system, user, max_tokens=4000, temperature=0.6):
+    """Gemini call using the requesting user's own key (no shared rotation)."""
+    url = GEMINI_URL_TPL.format(key=key)
+    body = {
+        "contents": [{"parts": [{"text": user}]}],
+        "systemInstruction": {"parts": [{"text": system}]},
+        "generationConfig": {
+            "temperature": temperature,
+            "maxOutputTokens": max_tokens,
+        },
+    }
+    try:
+        r = requests.post(url, headers={"Content-Type": "application/json"},
+                          data=json.dumps(body), timeout=60)
+        if r.status_code == 200:
+            return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+        if r.status_code == 429:
+            print("[GEMINI] user key is over its free quota for now")
+        elif r.status_code in (401, 403):
+            print("[GEMINI] user key was rejected")
         else:
-            result = None if PREFER_GROQ_ONLY else _call_gemini(kidx, system, user, max_tokens, temperature)
-
-        if result:
-            _mark_ok(ptype, kidx)
-            return result
-        # else next rotation
-
+            print("[GEMINI] %s: %s" % (r.status_code, r.text[:120]))
+    except Exception as e:
+        print("[GEMINI] err: %s" % e)
     return None
+
+
+def _route_call(system, user, max_tokens=4000, temperature=0.6):
+    """Use the requesting user's own Gemini key. No shared keys exist any more."""
+    key = _user_gemini_key()
+    if not key:
+        return None
+    return _call_gemini_key(key, system, user, max_tokens, temperature)
 
 
 # ==========================================================
@@ -537,12 +586,14 @@ def _convert_delims(t):
 
 def ask_hamilton(exam, prompt, context=None, retries=3):
     r = _orig_ask_hamilton(exam, prompt, context, retries)
+    if r is None:
+        return AI_KEY_REQUIRED_MSG
     r = _convert_delims(r)
     r = postprocess_ai_output(r)
     return r
 
 def ask_hamilton_raw(exam, prompt, system_override=None, retries=3):
-    return _convert_delims(_orig_ask_raw(exam, prompt, system_override, retries))
+    return _convert_delims(_orig_ask_raw(exam, prompt, system_override, retries)) or ""
 
 
 # ==========================================================
@@ -706,11 +757,11 @@ _prev_raw = ask_hamilton_raw
 
 def ask_hamilton(exam, prompt, context=None, retries=3):
     r = _prev_ask(exam, prompt, context, retries)
-    return r
+    return AI_KEY_REQUIRED_MSG if r is None else r
 
 def ask_hamilton_raw(exam, prompt, system_override=None, retries=3):
     r = _prev_raw(exam, prompt, system_override, retries)
-    return r
+    return r or ""
 
 # ==========================================================
 # MERGED MESSAGE CLASSIFIER + ANSWER (single AI call)
@@ -912,32 +963,21 @@ def verify_institute(institute_name):
 # KEY STATUS (Phase: admin key rotation page)
 # ==========================================================
 def key_status():
-    """Returns list of dicts describing each API key's current state."""
-    import time as _t
-    now = _t.time()
-    out = []
-    current_rk = None
+    """Admin summary. AI keys are per-user now, so no key material is shown."""
+    total, with_key = 0, 0
     try:
-        if _ROTATION:
-            current_rk = _ROTATION[_CURRENT[0] % len(_ROTATION)]
-    except Exception:
-        pass
-    for provider, keys in [("groq", GROQ_KEYS), ("gemini", GEMINI_KEYS)]:
-        for i, key in enumerate(keys):
-            rk = (provider, i)
-            cd_until = _COOLDOWN.get(rk, 0)
-            cd_left = max(0, int(cd_until - now))
-            fails = _FAILS.get(rk, 0)
-            mask = (key[:8] + "..." + key[-4:]) if len(key) > 12 else "***"
-            out.append({
-                "provider": provider,
-                "index": i + 1,
-                "mask": mask,
-                "cd_left": cd_left,
-                "fails": fails,
-                "is_current": (rk == current_rk),
-            })
-    return out
+        import user_ai_keys
+        total, with_key = user_ai_keys.key_stats()
+    except Exception as e:
+        print("[AI KEYS] stats failed: %s" % e)
+    return [{
+        "provider": "gemini (per-user)",
+        "index": 1,
+        "mask": "%d/%d users added their key" % (with_key, total),
+        "cd_left": 0,
+        "fails": 0,
+        "is_current": True,
+    }]
 
 
 # ==========================================================
