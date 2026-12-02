@@ -42,3 +42,10 @@ services:
       # is stored only in that user's profile.
       - key: TELEGRAM_TOKEN
         sync: false
+      # Free Turso database: user data survives redeploys/restarts because it
+      # lives there instead of Render's disk. See .env.example for the two
+      # commands that print these values.
+      - key: TURSO_URL
+        sync: false
+      - key: TURSO_TOKEN
+        sync: false

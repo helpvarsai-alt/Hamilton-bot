@@ -35,6 +35,14 @@ def _load_dotenv(path=".env"):
 
 _load_dotenv()
 
+# Durable user data: Render wipes the disk on every deploy, so pull the
+# small user files back from Turso before anything reads them.
+try:
+    import durable_store as _durable
+    _durable.boot()
+except Exception as _durable_error:
+    print("\u26a0\ufe0f durable store unavailable: %s" % _durable_error)
+
 
 def _env_secret(name):
     return (os.environ.get(name) or "").strip()
