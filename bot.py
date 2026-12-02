@@ -2603,20 +2603,26 @@ def cmd_apikey(message):
 
 @bot.callback_query_handler(func=lambda c: c.data == "onb_skip_key")
 def cb_skip_gemini_key(call):
-    uid = call.message.chat.id
+    uid = getattr(call.from_user, "id", None)
+    if uid is None and getattr(call, "message", None) is not None:
+        uid = call.message.chat.id
     AI_KEY_PENDING.discard(uid)
     try:
         bot.answer_callback_query(call.id, "Skipped")
     except Exception:
         pass
+    if getattr(call, "message", None) is not None:
+        try:
+            bot.edit_message_reply_markup(uid, call.message.message_id, reply_markup=None)
+        except Exception:
+            pass
     try:
-        bot.edit_message_reply_markup(uid, call.message.message_id, reply_markup=None)
-    except Exception:
-        pass
-    bot.send_message(
-        uid,
-        "\U0001f44d No problem. Add the key anytime by sending /apikey.\n\n"
-        "Type /mode to begin.")
+        bot.send_message(
+            uid,
+            "\U0001f44d No problem. Add the key anytime by sending /apikey.\n\n"
+            "Type /mode to begin.")
+    except Exception as e:
+        print(f"skip send failed: {e}")
 
 
 # ==========================================================

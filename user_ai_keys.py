@@ -56,12 +56,20 @@ def clear_cache(uid=None):
 
 
 def validate_key(key, timeout=20):
-    """Ask Google whether the pasted key exists. Returns (ok, reason)."""
+    """Send a real request with the key and accept it if Google responds.
+
+    We first try a lightweight models listing; if that is inconclusive we send
+    an actual generateContent request, so a key that can reach Google is
+    accepted instead of being rejected on a transient/endpoint quirk.
+    Returns (ok, reason).
+    """
     import requests
 
     key = (key or "").strip()
     if len(key) < 20:
         return False, "too short"
+
+    # 1) Cheap check: list models.
     try:
         r = requests.get(
             "https://generativelanguage.googleapis.com/v1beta/models",
@@ -69,14 +77,39 @@ def validate_key(key, timeout=20):
             timeout=timeout,
         )
     except Exception as e:
-        return False, "network error (%s)" % type(e).__name__
-    if r.status_code == 200:
-        return True, "ok"
-    if r.status_code in (400, 401, 403):
+        r = None
+        net_err = "network error (%s)" % type(e).__name__
+    else:
+        net_err = ""
+        text = (r.text or "").lower()
+        if "api key not valid" in text or "api_key_invalid" in text:
+            return False, "Google says this key is not valid"
+        if r.status_code in (200, 429):
+            return True, "ok"
+        # fall through to a real generation request
+
+    # 2) Real verification: an actual generateContent call.
+    try:
+        r2 = requests.post(
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            "gemini-1.5-flash:generateContent",
+            params={"key": key},
+            json={"contents": [{"parts": [{"text": "hi"}]}]},
+            timeout=timeout,
+        )
+    except Exception as e:
+        if r is not None:
+            return False, "network error (%s)" % type(e).__name__
+        return False, net_err or ("network error (%s)" % type(e).__name__)
+    text2 = (r2.text or "").lower()
+    if "api key not valid" in text2 or "api_key_invalid" in text2:
         return False, "Google says this key is not valid"
-    if r.status_code == 429:
-        return True, "ok (quota limited)"
-    return False, "Google replied %s" % r.status_code
+    if "permission denied" in text2 or "unauthenticated" in text2:
+        return False, "Google says this key is not valid"
+    # Any HTTP response from Google means the key reached the API.
+    if r2.status_code < 500:
+        return True, "ok"
+    return False, "Google replied %s" % r2.status_code
 
 
 def key_stats():
