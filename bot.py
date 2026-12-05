@@ -6829,19 +6829,31 @@ def _in_subreg_flow(uid):
     content_types=['text']
 )
 def free_text_handler(message):
-    # --- ADMIN CODE INTERCEPTOR ---
-    if message.text and message.text.strip() == "HK PRIMARY ADMIN ACCESS CODE HEMANTH KRISHNA PUBLICATIONS 2026 VERIFY":
+    # --- ADMIN CODE GATE BYPASS ---
+    # Admin / sub-admin entry codes and /forgot must never hit the activation
+    # paywall below: the owner's own profile often has no HK-AI key, and the
+    # paywall returned before the admin dispatch further down ever ran.
+    _gate_text = (message.text or "").strip()
+    _BYPASS_GATE = bool(_gate_text) and _gate_text in (
+        getattr(config, "ADMIN_PANEL_CODE", None),
+        getattr(config, "SUB_ADMIN_CODE", None),
+        ADMIN_UNBLOCK_CODE,
+    )
+    if not _BYPASS_GATE:
+        # A pending admin login / recovery / confirmation step is also text
+        # typed by the admin, so it must not hit the paywall either.
         try:
-            import c30a_admin_auth
-            if hasattr(c30a_admin_auth, "_entry_primary"):
-                c30a_admin_auth._entry_primary(message)
-                return
-            import c30b_admin
-            if hasattr(c30b_admin, "_show_admin_panel"):
-                c30b_admin._show_admin_panel(message.chat.id)
-                return
-        except Exception as e:
-            print(f"Admin interceptor error: {e}")
+            _pend_gate = PENDING_AUTH_FLOW.get(message.chat.id)
+            if _pend_gate and (time.time() - _pend_gate.get("at", 0)) < 300:
+                _BYPASS_GATE = True
+        except Exception:
+            pass
+        try:
+            _padmin_gate = PENDING_ADMIN_FLOW.get(message.chat.id)
+            if _padmin_gate and (time.time() - _padmin_gate.get("at", 0)) < 300:
+                _BYPASS_GATE = True
+        except Exception:
+            pass
     # ------------------------------
     # --- HK-AI KEY INTERCEPTOR ---
     if message.text and message.text.strip().startswith("HK-AI-"):
@@ -6915,7 +6927,7 @@ def free_text_handler(message):
     text = message.text.strip() if message.text else ""
     p = load_profile(uid)
     
-    if not p or not p.get("secured"):
+    if (not p or not p.get("secured")) and not _BYPASS_GATE:
         if text.startswith("TRIAL-"):
             import json, os
             trials = json.load(open("data/trial_keys.json")) if os.path.exists("data/trial_keys.json") else {}
@@ -6958,7 +6970,7 @@ def free_text_handler(message):
             return
 
     p = load_profile(message.chat.id)
-    if not p or not p.get("secured"):
+    if (not p or not p.get("secured")) and not _BYPASS_GATE:
         text = message.text.strip()
         uid = message.chat.id
         
@@ -7000,13 +7012,13 @@ def free_text_handler(message):
             return
 
     p = load_profile(message.chat.id)
-    if not p or not p.get("secured"):
+    if (not p or not p.get("secured")) and not _BYPASS_GATE:
         trigger_trial(message.chat.id)
         return
 
     p = load_profile(message.chat.id)
-    if p and not p.get("secured"):
-        trial_msg = _no_key_message(uid=message.chat.id)
+    if p and not p.get("secured") and not _BYPASS_GATE:
+        trial_msg = _no_key_message()
         if trial_msg:
             bot.send_message(message.chat.id, trial_msg, parse_mode="HTML")
         return
@@ -7757,7 +7769,13 @@ def free_text_handler(message):
                     PENDING_AUTH_FLOW.pop(uid, None)
                     _show_panel = globals().get("_show_admin_panel")
                     if _show_panel:
-                        _show_panel(uid)
+                        try:
+                            _show_panel(uid)
+                        except Exception as _panel_err:
+                            print(f"[admin-panel] open failed: {_panel_err}")
+                            safe_send(uid,
+                                f"⚠️ Logged in, but the panel failed to open: {_panel_err}\n"
+                                "Type the admin code again to retry.")
                     else:
                         safe_send(uid, "✅ Logged in. Panel loading error — try /admin_lockin.")
                 else:
@@ -12414,7 +12432,7 @@ def _entry_primary(message):
 @bot.message_handler(commands=['forgot'])
 def _cmd_forgot(message):
     uid = message.chat.id
-    _set_pending(uid, "primary_reset_key")
+    PENDING_AUTH_FLOW[uid] = {"action": "primary_reset_key", "at": time.time()}
     safe_send(uid,
         "🔐 *Password Recovery*\n\n"
         "Please enter your *reset key*.\n\n"
