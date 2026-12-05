@@ -2293,12 +2293,19 @@ def finish_planning(uid):
 def cmd_resend_regen(message):
     uid = message.chat.id
     if "regen" in message.text.lower():
+        _plan_path = f"profiles/{uid}_plan.json"
+        if not os.path.exists(_plan_path):
+            bot.send_message(uid,
+                "📅 No saved plan found for your account yet.\n"
+                "Run /plan first to create one.")
+            return
         try:
-            plan = json.load(open(f"profiles/{uid}_plan.json"))
+            plan = json.load(open(_plan_path))
             PLANNER_STATE[uid] = {"active": True, "step": 1, "answers": plan.get("ans", {}), "temp_time": ""}
             finish_planning(uid)
         except Exception as e:
-            bot.send_message(uid, f"❌ Cannot regenerate: {e}")
+            print(f"[regen] {e}")
+            bot.send_message(uid, "❌ Could not regenerate the plan. Please run /plan again.")
         return
     sent = 0
     for path, cap in [(f"profiles/{uid}_daily.md","📅 Daily Routine"),(f"profiles/{uid}_master.md","🗺️ Master Plan")]:
@@ -5097,8 +5104,10 @@ def send_quiz_question(uid, q_num):
         with open(img_path, "rb") as f:
             _get_bot().send_photo(uid, f, caption=caption, parse_mode="HTML", reply_markup=kb)
     except Exception as e:
-        _get_bot().send_message(uid, f"❌ Image not found: {img_path}")
-        print(f"Error: {e}")
+        _get_bot().send_message(uid,
+            "📝 The quiz question bank image is not on the server yet.\n"
+            "Use /pyq → JEE Main Chapter-wise to practise.")
+        print(f"[quiz] image missing: {e}")
 
 @_get_bot().callback_query_handler(func=lambda call: call.data.startswith("tq_ans:"))
 def handle_quiz_answer(call):
@@ -5239,6 +5248,31 @@ def handle_buttons(call):
             _b().edit_message_text("🔍 <b>PYQ Explorer</b>", chat_id=uid,
                                    message_id=call.message.message_id, parse_mode="HTML", reply_markup=kb)
 
+        elif data == "f_mode:test":
+            # "Test" had no handler at all: tapping it did nothing.
+            state["mode"] = "test"
+            kb = InlineKeyboardMarkup(row_width=3)
+            for s in ["Physics", "Chemistry", "Maths"]:
+                kb.add(InlineKeyboardButton(s, callback_data=f"f_subj:{s}"))
+            kb.add(InlineKeyboardButton("🔙 Back", callback_data="f_back"))
+            _b().edit_message_text("📝 <b>Test Mode</b>\nSelect Subject:", chat_id=uid,
+                                   message_id=call.message.message_id, parse_mode="HTML", reply_markup=kb)
+
+        elif data == "f_paper_main":
+            # Also had no handler; show the paper bank when it exists.
+            papers = db.get("papers") or {}
+            kb = InlineKeyboardMarkup(row_width=1)
+            names = sorted(papers.keys()) if isinstance(papers, dict) else []
+            for i, nm in enumerate(names[:30]):
+                kb.add(InlineKeyboardButton(str(nm)[:40], callback_data=f"f_paper:{i}"))
+            kb.add(InlineKeyboardButton("🔙 Back", callback_data="f_mode:pyq"))
+            txt = ("📝 <b>JEE Main Papers</b>\n\n" +
+                   ("Select a paper:" if names else
+                    "The paper bank isn't loaded on the server yet.\n"
+                    "Use <b>JEE Main Chapter-wise</b> to practise by chapter."))
+            _b().edit_message_text(txt, chat_id=uid, message_id=call.message.message_id,
+                                   parse_mode="HTML", reply_markup=kb)
+
         elif data == "f_mode:practice":
             state["mode"] = "practice"
             start_practice(uid)
@@ -5255,6 +5289,9 @@ def handle_buttons(call):
             subj = data.split(":")[1]
             state["subj"] = subj
             source = db.get("practice_adv", {}) if state.get("mode") == "pyq" else db.get("practice", {})
+            if not source.get(subj):
+                # practice_adv / papers ship empty; the practice bank has the questions
+                source = db.get("practice", {})
             chs = list(source.get(subj, {}).keys())
             state["chs"] = chs
             kb = InlineKeyboardMarkup(row_width=1)
@@ -5266,21 +5303,48 @@ def handle_buttons(call):
 
         elif data.startswith("f_ch:"):
             idx = int(data.split(":")[1])
+            if not state.get("chs"):
+                # Stale button (bot restarted, or tapped out of order).
+                _b().answer_callback_query(call.id, "This menu expired. Open /exam again.",
+                                           show_alert=True)
+                return
+            if idx >= len(state["chs"]):
+                _b().answer_callback_query(call.id, "Chapter no longer available.", show_alert=True)
+                return
             ch = state["chs"][idx]
             state["ch"] = ch
             source = db.get("practice_adv", {}) if state.get("mode") == "pyq" else db.get("practice", {})
+            if not source.get(state["subj"]):
+                source = db.get("practice", {})
             qs = source.get(state["subj"], {}).get(ch, {}).get("normal", [])
             count = len(qs)
             kb = InlineKeyboardMarkup(row_width=2)
-            kb.add(InlineKeyboardButton(f"📝 Start ({count} Qs)", callback_data="f_start"))
-            kb.add(InlineKeyboardButton("🌊 Flow", callback_data="f_flow"))
+            if count:
+                kb.add(InlineKeyboardButton(f"📝 Start ({count} Qs)", callback_data="f_start"))
+                kb.add(InlineKeyboardButton("🌊 Flow", callback_data="f_flow"))
             kb.add(InlineKeyboardButton("🔙 Back", callback_data=f"f_subj:{state['subj']}"))
-            _b().edit_message_text(f"📚 <b>{state['subj']} - {ch}</b>\n\nTotal Questions: {count}",
-                                   chat_id=uid, message_id=call.message.message_id,
+            _ready = sum(1 for _q in qs
+                         if _q.get("text") or (_q.get("img") and os.path.exists(_q["img"])))
+            if count and not _ready:
+                # Bank exists but none of its question images are on the server.
+                _body = (f"📚 <b>{state['subj']} - {ch}</b>\n\n"
+                         f"⚠️ {count} questions are indexed, but their images are not "
+                         "on the server yet, so they cannot be shown.")
+            elif count:
+                _body = f"📚 <b>{state['subj']} - {ch}</b>\n\nTotal Questions: {count}"
+            else:
+                _body = f"📚 <b>{state['subj']} - {ch}</b>\n\nNo questions in this chapter yet."
+            _b().edit_message_text(_body, chat_id=uid, message_id=call.message.message_id,
                                    parse_mode="HTML", reply_markup=kb)
 
         elif data in ["f_start", "f_flow"]:
+            if not state.get("subj") or not state.get("ch"):
+                _b().answer_callback_query(call.id, "Session expired. Open /exam again.",
+                                           show_alert=True)
+                return
             source = db.get("practice_adv", {}) if state.get("mode") == "pyq" else db.get("practice", {})
+            if not source.get(state.get("subj")):
+                source = db.get("practice", {})
             qs = source.get(state["subj"], {}).get(state["ch"], {}).get("normal", [])
             if not qs:
                 _b().answer_callback_query(call.id, "❌ No questions found in DB.", show_alert=True)
@@ -5404,7 +5468,14 @@ def send_question(uid):
             _b().send_message(uid, f"❌ Error sending image: {e}")
             return
     else:
-        _b().send_message(uid, cap, reply_markup=kb, parse_mode="HTML")
+        if img_path and not text:
+            # Question images are not shipped with the repo; say so instead of
+            # sending a caption with no question in it.
+            _b().send_message(uid,
+                "⚠️ The question image for this one is not on the server yet.\n"
+                "Tap Skip to move on.", reply_markup=kb)
+        else:
+            _b().send_message(uid, cap, reply_markup=kb, parse_mode="HTML")
 
     t_msg = _b().send_message(uid, "⏱ 0s")
     state["timer_msg_id"] = t_msg.message_id
